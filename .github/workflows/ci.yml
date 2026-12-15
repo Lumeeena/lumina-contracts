@@ -17,7 +17,7 @@ jobs:
       # Only these authors may change CI config or the ignore file.
       TRUSTED_AUTHORS: DeborahOlaboye
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # This is a Rust workspace: it has no editor config, build output, web
       # assets or fonts, so none of them belong in a pull request.
       - name: Check for disallowed paths
@@ -61,7 +61,7 @@ jobs:
     name: License Headers
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Check SPDX license headers
         run: |
           missing=0
@@ -79,7 +79,7 @@ jobs:
     name: Build Contracts
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # Install the toolchain the repository pins rather than whatever
       # `stable` happens to be today: the compiler is part of the build
       # (see "Upgrading the Rust Toolchain" in the README), and both wasm
@@ -87,7 +87,7 @@ jobs:
       - name: Read the pinned toolchain
         id: pin
         run: echo "channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: ${{ steps.pin.outputs.channel }}
           components: clippy, rustfmt
@@ -95,7 +95,7 @@ jobs:
       # The registry is re-downloaded on every job without this; the cache key
       # follows Cargo.lock so a dependency change re-fetches exactly once.
       - name: Cache the cargo registry
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/.cargo/registry/index
@@ -118,9 +118,10 @@ jobs:
     name: Wasm Size Budget
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
+          toolchain: stable
           targets: wasm32v1-none
       - name: Build wasm
         run: cargo build --release --target wasm32v1-none -p lumina_registry
@@ -149,7 +150,7 @@ jobs:
     name: Registry v2 Fixture
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # `registry-v2` is a hand-maintained copy of the storage types that must
       # stay byte-compatible with the real ones. The build script fails the
       # build when the duplicated definitions drift out of sync with the types
@@ -161,11 +162,11 @@ jobs:
       - name: Read the pinned toolchain
         id: pin
         run: echo "channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: ${{ steps.pin.outputs.channel }}
       - name: Cache the cargo registry
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/.cargo/registry/index
@@ -190,7 +191,7 @@ jobs:
     name: Security Audit
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: rustsec/audit-check@v1.4.1
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: rustsec/audit-check@dd51754d4e59da7395a4cd9b593f0ff2d61a9b95 # v1.4.1
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
