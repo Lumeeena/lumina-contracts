@@ -134,6 +134,8 @@ fn removing_heavy_admin_must_leave_enough_weight_for_threshold() {
     // Removing admin_a would leave weight = 2 < 6; the apply step rejects it.
     let pid = client.propose_remove_admin(&admin_a, &admin_a);
     client.approve_proposal(&admin_a, &pid);
+    // admin_a's weight of 5 is below the threshold of 6 on its own.
+    client.approve_proposal(&admin_c, &pid);
     advance_timelock(&env);
     assert_eq!(
         client.try_execute_proposal(&admin_a, &pid),
@@ -143,6 +145,8 @@ fn removing_heavy_admin_must_leave_enough_weight_for_threshold() {
     // Removing a weight-1 admin is fine: weight still 7-1 = 6 >= 6.
     let pid = client.propose_remove_admin(&admin_a, &admin_b);
     client.approve_proposal(&admin_a, &pid);
+    // admin_a's weight of 5 is below the threshold of 6 on its own.
+    client.approve_proposal(&admin_c, &pid);
     advance_timelock(&env);
     client.execute_proposal(&admin_a, &pid);
     assert!(client.get_proposal(&pid).executed);
