@@ -22,6 +22,8 @@ Events are the integration surface for downstream consumers, serving as the inte
 | `categories_updated` | `(contract_id: Address, owner: Address, categories: Vec<String>)` | When a contract's categories are updated by its owner or manager. | Indexer, History | `set_categories_moves_a_registration_between_categories` |
 | `tags_updated` | `(contract_id: Address, owner: Address, tags_len: u32)` | When a contract's tags are updated by its owner or manager. | History | `tags_are_updated_and_returned` |
 | `metadata_updated` | `(contract_id: Address, owner: Address, name: String)` | When the contract's metadata (name) is updated by the owner or manager. | Indexer, History | `update_metadata_succeeds_with_real_owner_signature` |
+| `contract_renewed` | `(contract_id: Address, owner: Address, new_expiry: u32)` | When the owner renews a registration. | History | |
+| `contract_expired` | `(contract_id: Address, owner: Address, previous_expiry: u32)` | Only from `renew`, when the registration had already expired. | History | |
 | `ownership_transfer_proposed` | `(contract_id: Address, owner: Address, new_owner: Address)` | When the owner offers the registration to a new address. | History | `ownership_transfer_proposed_and_canceled_events_are_emitted` |
 | `ownership_transfer_canceled` | `(contract_id: Address, owner: Address)` | When the owner withdraws a pending offer. | History | `ownership_transfer_proposed_and_canceled_events_are_emitted` |
 | `ownership_transferred`| `(contract_id: Address, previous_owner: Address, new_owner: Address)` | When the contract's ownership is transferred to a new address. | History | `ownership_transfer_preserves_stake_and_verification` |

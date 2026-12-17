@@ -96,6 +96,7 @@ and removed before return.
 | Key | Stored value | Lifecycle |
 | --- | --- | --- |
 | `Contract(contract_id)` | `ContractEntry` | Created on registration; active may be cleared; removed on deregistration. |
+| `Expiry(contract_id)` | ledger sequence | Set on registration, moved forward by `renew`; recorded but not enforced. |
 | `OwnerContracts(owner)` | ordered contract addresses | Updated on registration, ownership transfer, and deregistration. |
 | `Categories(contract_id)` | deduplicated `Category` values | Updated by the owner; removed on deregistration. |
 | `ByCategory(category)` | ordered contract addresses | Maintained as a secondary index; stale archived references can be pruned permissionlessly. |
@@ -176,6 +177,12 @@ release and documented as deprecated.
 
 Metadata updates that change the name move the address between `NameIndex`
 buckets so prefix lookups stay consistent with the current `ContractEntry`.
+
+Registration also records `Expiry(contract_id)`, `EXPIRY_LEDGERS` (5,256,000)
+ahead. The owner extends it with `renew`, which emits `contract_renewed`, and
+`contract_expired` first if it had lapsed. No view or write path enforces the
+expiry yet. See
+[Registration expiry and renewal](./README.md#registration-expiry-and-renewal).
 
 `register_contracts` performs a bounded batch in one atomic Soroban invocation,
 so a validation or token-transfer failure leaves no partial batch behind. Its

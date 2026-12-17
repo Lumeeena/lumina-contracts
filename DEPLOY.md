@@ -230,6 +230,19 @@ Until it is accepted, the owner can withdraw the offer with
 is lost, an admin can reassign the registration with
 `transfer_ownership --caller <admin-G...> --contract_id <C...> --new_owner <G...>`.
 
+Renew the registration before it expires, about a year after registering (see
+[Registration expiry and renewal](./README.md#registration-expiry-and-renewal)):
+
+```bash
+stellar contract invoke \
+  --id lumina-registry \
+  --source lumina-deployer \
+  --network testnet \
+  -- renew \
+  --owner <owner-address-G...> \
+  --contract_id <target-contract-C...>
+```
+
 ## Staking, verification and slashing
 
 Registration is free; stake is the optional signal on top of it. Nothing here
