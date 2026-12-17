@@ -114,6 +114,42 @@ jobs:
       # Runs formatting, lint, wasm build, and the full test suite.
       - run: make check
 
+  coverage:
+    name: Registry Coverage
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read the pinned toolchain
+        id: pin
+        run: echo "channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ steps.pin.outputs.channel }}
+          components: llvm-tools-preview
+          targets: wasm32v1-none, wasm32-unknown-unknown
+      - uses: taiki-e/install-action@cargo-llvm-cov
+      - name: Build the wasm the tests load
+        run: make wasm-both
+      # Report only, no threshold. Test failures are gated by Build Contracts,
+      # so they do not suppress the report here.
+      - name: Measure coverage
+        run: |
+          cargo llvm-cov --no-report --ignore-run-fail -p lumina-registry
+          mkdir -p coverage
+          cargo llvm-cov report -p lumina-registry --summary-only > coverage/summary.txt
+          cargo llvm-cov report -p lumina-registry --lcov --output-path coverage/lcov.info
+          cargo llvm-cov report -p lumina-registry --html --output-dir coverage
+          {
+            echo '### Registry coverage'
+            echo '```'
+            cat coverage/summary.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: registry-coverage
+          path: coverage/
+
   wasm-size:
     name: Wasm Size Budget
     runs-on: ubuntu-latest
