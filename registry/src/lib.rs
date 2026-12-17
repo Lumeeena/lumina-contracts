@@ -741,49 +741,74 @@ pub const ALLOWLISTED_TTL_EXTEND_TO: u32 = 3_110_400;
 ///
 /// ## Storage keys, storage types and lifetimes
 ///
-/// Every key the contract writes is listed below with the storage it lives in
-/// and how long it is expected to survive. This matters operationally because
-/// Soroban archives instance and persistent entries independently: an entry
-/// whose TTL lapses becomes unloadable, and any index that still names it
-/// becomes stale (see `prune_category` / `prune_all_contracts`).
+/// Every variant is listed below, in declaration order, with the storage it
+/// lives in and what keeps it alive. This matters operationally because Soroban
+/// archives instance and persistent entries independently: an archived entry has
+/// to be restored before it can be read again.
 ///
-/// | Key | Storage | Holds | Lifetime / TTL behaviour |
-/// |-----|---------|-------|--------------------------|
-/// | `Admins` | instance | `Vec<Address>` — current admin set | Lives as long as the contract instance; refreshed by `initialize` / admin-set proposals. |
-/// | `Threshold` | instance | `u32` — approvals required to pass | Same as the instance; changed only by `ChangeThreshold` proposals. |
-/// | `ProposalCount` | instance | `u32` — monotonic proposal counter | Never expires while the instance lives; never decremented. |
-/// | `ProposalData(u32)` | persistent | `Proposal` — full proposal record | Persistent; survives until its TTL lapses. Never deleted, so executed proposals remain readable. |
-/// | `ContractCount` | instance | `u32` — live registrations | Instance lifetime; decremented on `deregister`. |
-/// | `TotalRegistered` | instance | `u32` — lifetime registrations | Instance lifetime; never decremented. Missing on pre-existing deployments — `get_total_registered` falls back to `ContractCount`. |
-/// | `Contract(Address)` | persistent | `ContractEntry` — registration metadata | Persistent; the authoritative entry. Removed by `deregister`; may be archived by TTL, which is what the prune entrypoints clean up after. |
-/// | `OwnerContracts(Address)` | persistent | `Vec<Address>` — per-owner index | Persistent index; grows with registrations. Must stay consistent with `Contract` entries — eager cleanup on `deregister`, pruned via `prune_all_contracts` for archival. |
-/// | `AllContracts` | instance | `Vec<Address>` — global insertion-ordered index | Instance lifetime; a single bounded entry. Must stay consistent with `Contract` entries — eager cleanup on `deregister`, `prune_all_contracts` for archival. |
-/// | `StakeToken` | instance | `Address` — SEP-41 stake token | Instance lifetime; set once via `ConfigureStaking`. |
-/// | `Treasury` | instance | `Address` — slash destination | Instance lifetime; set once via `ConfigureStaking`. |
-/// | `Stake(Address)` | persistent | `i128` — staked balance | Persistent; zeroed by `withdraw_stake`, removed by `deregister`. TTL is extended on every write (`stake`, `withdraw_stake`, slash) and every read through `stake_of` (`get_stake`, `get_reputation`) — see [`STAKE_TTL_THRESHOLD`] / [`STAKE_TTL_EXTEND_TO`]. |
-/// | `Verified(Address)` | persistent | `bool` — governance-attested status | Persistent; removed by `deregister`. |
-/// | `Slashes(Address)` | persistent | `Vec<SlashRecord>` — slash history | Persistent and deliberately kept after `deregister` so penalties stay auditable. |
-/// | `WithdrawLockedUntil(Address)` | persistent | `u32` — post-slash lock ledger | Persistent; removed by `deregister`. |
-/// | `MinimumStake` | instance | `i128` — minimum stake threshold | Instance lifetime; zero disables it. |
-/// | `Categories(Address)` | persistent | `Vec<Category>` — declared categories | Persistent; removed by `deregister`. TTL is extended on every write (`register_contract`, `set_categories`, via `index_categories`) and every read through `categories_of` (`get_categories`, `deregister`, `set_categories`) — see [`CATEGORIES_TTL_THRESHOLD`] / [`CATEGORIES_TTL_EXTEND_TO`]. |
-/// | `ByCategory(Category)` | persistent | `Vec<Address>` — per-category index | Persistent index; grows with registrations. Must stay consistent with `Contract` entries — eager cleanup on `deregister` / `set_categories`, `prune_category` for archival. |
-/// | `AllowlistEnabled` | instance | `bool` — permissioned registration flag | Instance lifetime; toggled by `SetAllowlistEnabled` proposals. |
-/// | `Allowlisted(Address)` | persistent | `bool` — allowlist membership | Persistent; set by `SetAllowlisted` proposals. TTL is extended on that write and on every membership check (`register_contract`, `register_contracts`) — see [`ALLOWLISTED_TTL_THRESHOLD`] / [`ALLOWLISTED_TTL_EXTEND_TO`]. |
-/// | `RegistrationRateLimit` | instance | `u32` — per-owner limit | Instance lifetime; zero disables limiting. |
-/// | `RegistrationRateWindow` | instance | `u32` — window size in ledgers | Instance lifetime. |
-/// | `RegistrationWindow(Address)` | persistent | `RegistrationWindow` — current window counter | Persistent; rolls over as windows elapse. TTL is extended on every successful write in `consume_registration_rate` to `max(REGISTRATION_WINDOW_TTL_EXTEND_TO, window)` (capped at the network max), well beyond the window itself, so the counter is never archived mid-window or immediately after it. The only read is in that same function, and every non-failing path writes and extends; a rate-limited rejection reverts and the window it rejects on is still inside the TTL set by the write that opened it. |
-/// | `RegistrationFee` | instance | `i128` — fee in the stake token | Instance lifetime; zero disables it. |
-/// | `Tags(Address)` | persistent | `Vec<String>` — owner-set tags | Persistent; TTL renewed on reads and writes; removed by `deregister`. |
-/// | `Attestations(Address)` | persistent | `Vec<Attestation>` — third-party attestations | Persistent; removed by `deregister` since opinions about a gone registration have nothing to refer to. |
-/// | `TotalStaked` | instance | `i128` — total staked across registrations | Instance lifetime; adjusted on `stake` / `withdraw_stake` / `deregister`. |
-/// | `VerifiedCount` | instance | `u32` — count of verified registrations | Instance lifetime; adjusted on `SetVerified` / `deregister`. |
-/// | `Admin` | instance | `Address` — legacy single-admin key | Instance lifetime; written by `__constructor` / `initialize` and read by `upgrade` and `get_admin` for v1/v2 upgrade compatibility. |
-/// | `ReentrancyLock` | temporary | `bool` — active external-call lock | Transient; written on entry to every token-calling entrypoint (`execute_proposal`, `register_contract`, `register_contracts`, `stake`, `withdraw_stake`) and removed on drop (or rolled back on trap/error). Complements, does not replace, CEI ordering. |
+/// TTL terms used in the table:
+/// - **instance**: shares the contract instance's TTL. No entrypoint extends it,
+///   so keeping the instance alive is an operator task.
+/// - **max**: `extend_persistent_ttl`, which raises a TTL below half the network
+///   maximum back to the maximum.
+/// - **30d/180d**: below 518,400 ledgers, extended to 3,110,400.
+/// - **none**: the contract never extends it.
 ///
-/// Indexes that must stay consistent with their entries: `OwnerContracts`,
-/// `AllContracts`, and `ByCategory`. Each names `Contract` entries, so a
-/// removed or archived entry leaves a dead reference behind until the eager
-/// cleanup paths or the prune entrypoints run.
+/// | Key | Storage | Holds | TTL and removal |
+/// |-----|---------|-------|-----------------|
+/// | `Admins` | instance | `Vec<Address>`, the admin set | instance |
+/// | `Threshold` | instance | `u32`, approval weight needed to pass | instance |
+/// | `AdminWeight(Address)` | instance | `u32`, voting weight (absent means 1) | instance; removed with the admin |
+/// | `ProposalCount` | instance | `u32`, next proposal ID | instance |
+/// | `ProposalData(u32)` | instance | `Proposal` | instance; never removed |
+/// | `Paused` | instance | `bool`, pause flag | instance |
+/// | `ProposalDeposit` | instance | `i128`, deposit per proposal | instance |
+/// | `ProposalDepositPaid(u32)` | instance | `ProposalDepositRecord` | instance; removed on refund or forfeit |
+/// | `ContractCount` | instance | `u32`, live registrations | instance; lowered by `deregister` |
+/// | `ActiveCount` | instance | `u32`, active registrations | instance; lowered by the owner's `deactivate`, not by a governance `Deactivate` |
+/// | `TotalRegistered` | instance | `u32`, lifetime registrations | instance; never lowered |
+/// | `Contract(Address)` | persistent | `ContractEntry` | max on registration and `is_registered`; removed by `deregister` |
+/// | `OwnerContracts(Address)` | persistent | `Vec<Address>`, one owner's registrations | none |
+/// | `ContractTimestamp(Address)` | persistent | `u64`, registration Unix time | max on registration and some profile reads; kept after `deregister` |
+/// | `AllContracts` | instance | legacy `Vec<Address>` global index | removed once migrated to `AllContractsPage` |
+/// | `AllContractsLength` | persistent | `u32`, length of the global index | none |
+/// | `AllContractsPage(u32)` | persistent | `Vec<Address>`, up to `ALL_CONTRACTS_PAGE_SIZE` entries of the global index | none; surplus pages removed when the index shrinks |
+/// | `Expiry(Address)` | persistent | `u32`, ledger the registration expires at | max on registration, not on `renew`; kept after `deregister` |
+/// | `StakeToken` | instance | `Address`, SEP-41 stake token | instance; set by `ConfigureStaking` |
+/// | `Treasury` | instance | `Address`, slash and fee destination | instance; set by `ConfigureStaking` |
+/// | `PreviousStakeToken` | unused | declared, never read or written | |
+/// | `PreviousTreasury` | unused | declared, never read or written | |
+/// | `Stake(Address)` | persistent | `i128`, total stake on a registration | 30d/180d on writes and most reads; removed by `deregister` |
+/// | `StakeOf(Address, Address)` | persistent | `i128`, one staker's stake | max on writes and reads; zeroed by `withdraw_stake` |
+/// | `Verified(Address)` | persistent | `bool`, governance verification | 30d/180d on some reads, not on write; removed by `deregister` |
+/// | `Slashes(Address)` | persistent | `Vec<SlashRecord>` | 30d/180d on `respond_to_slash`, not on slash; kept after `deregister` |
+/// | `WithdrawLockedUntil(Address)` | persistent | `u32`, post-slash lock ledger | max on writes and reads; removed by `deregister` |
+/// | `MinimumStake` | instance | `i128`, zero disables | instance |
+/// | `CategoryCount(Category)` | instance | `u32`, active registrations in a category | instance |
+/// | `Categories(Address)` | persistent | `Vec<Category>` | 30d/180d on writes and reads; removed by `deregister` |
+/// | `ByCategory(Category)` | persistent | `Vec<Address>`, one category's index | 30d/180d on writes |
+/// | `AllowlistEnabled` | instance | `bool` | instance |
+/// | `Allowlisted(Address)` | persistent | `bool`, allowlist membership | 30d/180d on writes and reads |
+/// | `RegistrationRateLimit` | instance | `u32`, zero disables | instance |
+/// | `RegistrationRateWindow` | instance | `u32`, window size in ledgers | instance |
+/// | `RegistrationWindow(Address)` | persistent | `RegistrationWindow`, current window counter | extended on write to the longer of the window and 3,110,400 ledgers |
+/// | `RegistrationFee` | instance | `i128`, zero disables | instance |
+/// | `Tags(Address)` | persistent | `Vec<String>` | 30d/180d on writes and reads; removed by `deregister` |
+/// | `SupersededBy(Address)` | persistent | `Address`, replacement registration | none; removed by `deregister` |
+/// | `Attestations(Address)` | persistent | `Vec<Attestation>` | none; removed by `deregister` |
+/// | `PendingOwner(Address)` | persistent | `Address`, offered new owner | max on propose; removed on accept, cancel, admin transfer or `deregister` |
+/// | `TotalStaked` | instance | `i128`, stake across all registrations | instance |
+/// | `Stakers(Address)` | persistent | `Vec<Address>`, who staked on a registration | none; removed when the stake reaches zero |
+/// | `VerifiedCount` | instance | `u32`, verified registrations | instance |
+/// | `StakedCount` | instance | `u32`, staked registrations | instance |
+/// | `MetadataUri(Address)` | persistent | `String`, off-chain metadata URI | none; removed by clearing the URI, kept after `deregister` |
+/// | `MigrationCursor` | unused | declared, never read or written | |
+/// | `ReentrancyLock` | temporary | `bool`, external call in progress | set and removed within one invocation |
+/// | `Admin` | instance | `Address`, legacy single admin | instance; written by `__constructor`, read by `get_admin` and `transfer_ownership` |
+///
+/// The indexes (`OwnerContracts`, `AllContractsPage`, `ByCategory`) name
+/// `Contract` entries, so a removed or archived entry leaves a dead reference
+/// behind until `deregister` or a prune entrypoint cleans it up.
 #[contracttype]
 pub enum DataKey {
     // ── Governance ──────────────────────────────────────────────────────────
