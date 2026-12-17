@@ -527,6 +527,33 @@ wrote stays, so a rollback across a migration needs its own reverse migration.
 And because there is no single-signer `upgrade`, a rollback needs the same
 governance threshold and timelock as any other upgrade.
 
+## Verifying a deployment
+
+The registry wasm is reproducible: anyone can rebuild it from a release tag and
+compare hashes. Release builds use exactly:
+
+| Input | Value |
+| --- | --- |
+| Image | `rust:1.88.0-slim-bookworm`, pinned by digest in [the script](./scripts/verify-reproducible-build.sh), `linux/amd64` |
+| Command | `cargo build --locked --release --target wasm32v1-none -p lumina-registry` |
+| Target flags | `-C target-feature=-reference-types` ([.cargo/config.toml](./.cargo/config.toml)) |
+| Release profile | `[profile.release]` in [Cargo.toml](./Cargo.toml) |
+| Dependencies | [Cargo.lock](./Cargo.lock) |
+
+```bash
+# 1. Fetch what is actually deployed and hash it.
+stellar contract fetch --id <REGISTRY_ID> --network <NETWORK> --out-file deployed.wasm
+sha256sum deployed.wasm   # macOS: shasum -a 256 deployed.wasm
+
+# 2. Rebuild the release and require the same hash.
+git checkout <TAG>
+./scripts/verify-reproducible-build.sh <TAG> <HASH_FROM_STEP_1>
+```
+
+To be verifiable, upload `target/reproducible/lumina_registry.wasm` from this
+script. A host build or `stellar contract build` is not guaranteed to produce
+the same bytes.
+
 ## Release gate: testnet upgrade simulation (#243)
 
 Every tagged release must pass the testnet upgrade simulation **against

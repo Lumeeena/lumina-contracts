@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## Version 4 (unreleased)
 
+### Verifying a deployment
+Rebuild the release tag and compare its hash with the deployed wasm:
+`./scripts/verify-reproducible-build.sh <TAG> <DEPLOYED_HASH>`. See
+[Verifying a deployment](./DEPLOY.md#verifying-a-deployment).
+
 ### Interface Changes
 - **Optional proposal description** -- every proposal-creation entrypoint now accepts an optional human-readable `description` (`String`) rationale. The description is stored on the `Proposal`, returned by `get_proposal`, and included in the `proposal_proposed` event so the on-chain record is self-describing. The length is bounded by the contract and an over-long description is rejected with `RegistryError::InvalidMetadata`.
 - **Enhanced `staking`configured` event** -- now emits `(prev_token, prev_treasury, token_id, treasury)` instead of just `(token_id, treasury)`. This makes reconfigurations distinguishable from first configuration, preventing stranded stakes when changing the stake token.
