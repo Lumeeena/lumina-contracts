@@ -20,7 +20,7 @@
 #   ./scripts/deploy.sh upgrade testnet lumina-deployer lumina-registry GBWK...
 #   ./scripts/deploy.sh rollback testnet lumina-deployer lumina-registry GBWK...
 
-set -e
+set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -100,7 +100,8 @@ record_deployment() {
     local action=$2
     local hash=$3
     local contract_id=${4:-""}
-    local timestamp=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+    local timestamp
+    timestamp=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
     
     local history_file="$HISTORY_DIR/${network}.log"
     
@@ -126,7 +127,8 @@ get_previous_hash() {
     fi
     
     # Get the second-to-last deployment (the one before current)
-    local prev_hash=$(grep -E "DEPLOYED|UPGRADED" "$history_file" | tail -n 2 | head -n 1 | sed 's/.*hash=\([^ ]*\).*/\1/')
+    local prev_hash
+    prev_hash=$(grep -E "DEPLOYED|UPGRADED" "$history_file" | tail -n 2 | head -n 1 | sed 's/.*hash=\([^ ]*\).*/\1/')
     
     if [ -z "$prev_hash" ]; then
         log_error "No previous deployment found for rollback"
@@ -152,7 +154,8 @@ fetch_current_wasm() {
         return 1
     fi
     
-    local hash=$(compute_hash "$output_file")
+    local hash
+    hash=$(compute_hash "$output_file") || return 1
     log_success "Current wasm hash: $hash"
     echo "$hash"
 }
@@ -172,16 +175,17 @@ build_contract() {
         exit 1
     fi
     
-    local hash=$(compute_hash "$WASM_PATH")
+    local hash
+    hash=$(compute_hash "$WASM_PATH") || exit 1
     log_success "Built wasm hash: $hash"
     echo "$hash"
 }
 
 # Deploy a new contract
 cmd_deploy() {
-    local network=$1
-    local source=$2
-    local bootstrap_admin=$3
+    local network=${1:-}
+    local source=${2:-}
+    local bootstrap_admin=${3:-}
     
     if [ -z "$network" ] || [ -z "$source" ] || [ -z "$bootstrap_admin" ]; then
         log_error "Usage: deploy <network> <source-identity> <bootstrap-admin>"
@@ -191,17 +195,25 @@ cmd_deploy() {
     log_info "Deploying new contract to $network..."
     
     # Build
-    local hash=$(build_contract)
+    local hash
+    hash=$(build_contract)
     
     # Deploy
     log_info "Deploying contract..."
-    local output=$(stellar contract deploy \
+    local output
+    if ! output=$(stellar contract deploy \
         --wasm "$WASM_PATH" \
         --source "$source" \
         --network "$network" \
-        -- --bootstrap_admin "$bootstrap_admin" 2>&1)
+        -- --bootstrap_admin "$bootstrap_admin" 2>&1); then
+        log_error "Deployment failed"
+        echo "$output"
+        exit 1
+    fi
     
-    local contract_id=$(echo "$output" | grep -oE 'C[A-Z0-9]{55}' | head -1)
+    local contract_id
+    # No match is reported by the empty check below.
+    contract_id=$(echo "$output" | grep -oE 'C[A-Z0-9]{55}' | head -1) || true
     
     if [ -z "$contract_id" ]; then
         log_error "Deployment failed or contract ID not found in output"
@@ -230,10 +242,10 @@ cmd_deploy() {
 
 # Upgrade an existing contract
 cmd_upgrade() {
-    local network=$1
-    local source=$2
-    local contract_id=$3
-    local admin=$4
+    local network=${1:-}
+    local source=${2:-}
+    local contract_id=${3:-}
+    local admin=${4:-}
     
     if [ -z "$network" ] || [ -z "$source" ] || [ -z "$contract_id" ] || [ -z "$admin" ]; then
         log_error "Usage: upgrade <network> <source-identity> <contract-id> <admin>"
@@ -244,9 +256,9 @@ cmd_upgrade() {
     
     # Fetch and record current wasm BEFORE upgrading
     local rollback_file="$HISTORY_DIR/${network}.rollback.wasm"
-    local current_hash=$(fetch_current_wasm "$network" "$contract_id" "$rollback_file")
-    
-    if [ -z "$current_hash" ]; then
+    local current_hash
+    if ! current_hash=$(fetch_current_wasm "$network" "$contract_id" "$rollback_file"); then
+        echo "$current_hash"
         log_error "Failed to fetch current wasm for rollback safety"
         exit 1
     fi
@@ -262,7 +274,8 @@ cmd_upgrade() {
     fi
     
     # Build new version
-    local new_hash=$(build_contract)
+    local new_hash
+    new_hash=$(build_contract)
     
     if [ "$new_hash" = "$current_hash" ]; then
         log_warn "New wasm hash matches current deployment. No upgrade needed."
@@ -271,12 +284,19 @@ cmd_upgrade() {
     
     # Upload new wasm
     log_info "Uploading new wasm..."
-    local upload_output=$(stellar contract upload \
+    local upload_output
+    if ! upload_output=$(stellar contract upload \
         --wasm "$WASM_PATH" \
         --source "$source" \
-        --network "$network" 2>&1)
+        --network "$network" 2>&1); then
+        log_error "Upload failed"
+        echo "$upload_output"
+        exit 1
+    fi
     
-    local uploaded_hash=$(echo "$upload_output" | grep -oE '[a-f0-9]{64}' | head -1)
+    local uploaded_hash
+    # No match is reported by the empty check below.
+    uploaded_hash=$(echo "$upload_output" | grep -oE '[a-f0-9]{64}' | head -1) || true
     
     if [ -z "$uploaded_hash" ]; then
         log_error "Upload failed or hash not found in output"
@@ -318,10 +338,10 @@ cmd_upgrade() {
 
 # Rollback to previous version
 cmd_rollback() {
-    local network=$1
-    local source=$2
-    local contract_id=$3
-    local admin=$4
+    local network=${1:-}
+    local source=${2:-}
+    local contract_id=${3:-}
+    local admin=${4:-}
     
     if [ -z "$network" ] || [ -z "$source" ] || [ -z "$contract_id" ] || [ -z "$admin" ]; then
         log_error "Usage: rollback <network> <source-identity> <contract-id> <admin>"
@@ -331,9 +351,9 @@ cmd_rollback() {
     log_warn "Rolling back contract $contract_id on $network..."
     
     # Get previous hash
-    local rollback_hash=$(get_previous_hash "$network")
-    
-    if [ -z "$rollback_hash" ]; then
+    local rollback_hash
+    if ! rollback_hash=$(get_previous_hash "$network"); then
+        echo "$rollback_hash"
         exit 1
     fi
     
@@ -347,7 +367,8 @@ cmd_rollback() {
         exit 1
     fi
     
-    local file_hash=$(compute_hash "$rollback_file")
+    local file_hash
+    file_hash=$(compute_hash "$rollback_file")
     if [ "$file_hash" != "$rollback_hash" ]; then
         log_error "Rollback wasm hash mismatch!"
         log_error "Expected: $rollback_hash"
