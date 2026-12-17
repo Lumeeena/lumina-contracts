@@ -10,6 +10,9 @@ CANARY_WASM_TARGET ?= wasm32-unknown-unknown
 WASM_PATH ?= target/$(WASM_TARGET)/release/lumina_registry.wasm
 WASM_SIZE_BUDGET_FILE ?= wasm-size-budget.txt
 
+# Excluded from the workspace, so built separately; `wasm_targets.rs` loads it.
+CONSUMER_MANIFEST := examples/registry-consumer/Cargo.toml
+
 CLI_BIN := target/release/registry-cli
 
 .PHONY: build build-canary wasm-both test fmt clippy check wasm-size cli
@@ -17,9 +20,11 @@ CLI_BIN := target/release/registry-cli
 
 build:
 	$(CARGO) build --workspace --target $(WASM_TARGET) --release
+	$(CARGO) build --manifest-path $(CONSUMER_MANIFEST) --target-dir target --target $(WASM_TARGET) --release
 
 build-canary:
 	$(CARGO) build --workspace --target $(CANARY_WASM_TARGET) --release
+	$(CARGO) build --manifest-path $(CONSUMER_MANIFEST) --target-dir target --target $(CANARY_WASM_TARGET) --release
 
 # Both wasm targets, so a host-incompatible artifact is caught by the test
 # suite instead of at deploy time.
