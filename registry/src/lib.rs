@@ -2179,14 +2179,7 @@ impl LuminaRegistry {
         let _reentrancy_guard = ReentrancyGuard::enter(&env)?;
         owner.require_auth();
         // Pause guard: reject writes when paused.
-        if env
-            .storage()
-            .instance()
-            .get(&DataKey::Paused)
-            .unwrap_or(false)
-        {
-            return Err(RegistryError::Paused);
-        }
+        Self::ensure_not_paused(&env)?;
 
         if contract_id == env.current_contract_address() {
             return Err(RegistryError::SelfRegistration);
@@ -2424,14 +2417,7 @@ impl LuminaRegistry {
     ) -> Result<(), RegistryError> {
         access_control::require_auth(&owner);
         // Pause guard: reject writes when paused.
-        if env
-            .storage()
-            .instance()
-            .get(&DataKey::Paused)
-            .unwrap_or(false)
-        {
-            return Err(RegistryError::Paused);
-        }
+        Self::ensure_not_paused(&env)?;
 
         let entry: ContractEntry = env
             .storage()
@@ -2694,6 +2680,7 @@ impl LuminaRegistry {
     ) -> Result<(), RegistryError> {
         let _reentrancy_guard = ReentrancyGuard::enter(&env)?;
         staker.require_auth();
+        Self::ensure_not_paused(&env)?;
 
         Self::validate_positive_amount(amount)?;
 
@@ -4107,6 +4094,18 @@ impl LuminaRegistry {
             total = total.saturating_add(Self::admin_weight(env, &admin));
         }
         total
+    }
+
+    fn ensure_not_paused(env: &Env) -> Result<(), RegistryError> {
+        if env
+            .storage()
+            .instance()
+            .get(&DataKey::Paused)
+            .unwrap_or(false)
+        {
+            return Err(RegistryError::Paused);
+        }
+        Ok(())
     }
 
     fn validate_contract_metadata(
