@@ -214,7 +214,8 @@ fn helper_passes_after_ownership_transfer() {
     let (env, client, _admin) = setup();
     let (owner, target) = register_sample(&env, &client);
     let new_owner = Address::generate(&env);
-    client.transfer_ownership(&owner, &target, &new_owner);
+    client.propose_ownership_transfer(&owner, &target, &new_owner);
+    client.accept_ownership(&new_owner, &target);
     assert_indexes_consistent(&env, &client);
 }
 

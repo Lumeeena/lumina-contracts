@@ -159,10 +159,12 @@ release and documented as deprecated.
 2. It writes the `ContractEntry`, appends the address to `AllContracts`, the
    owner's index, and each category index, then advances the live and lifetime
    counters.
-3. The owner may update metadata, tags, and categories. Ownership transfer can
-   be authorized by the current owner or a current multisig admin; it moves the
-   address from the previous owner's index to the new owner's index. The legacy
-   single-admin slot carries no authority and is not accepted here.
+3. The owner may update metadata, tags, and categories. An owner transfers
+   in two steps (`propose_ownership_transfer`, then `accept_ownership` by the new
+   owner) and can cancel in between. An admin can reassign in one step with
+   `transfer_ownership` to recover a lost key; the legacy single-admin slot is
+   also accepted there. Either route moves the address from the previous owner's
+   index to the new owner's and clears any pending offer.
 4. `deactivate` is an immediate owner action. It clears only `active`; listing
    views filter the entry out while its metadata, reputation, and history
    remain available. Governance may deactivate somebody else's registration

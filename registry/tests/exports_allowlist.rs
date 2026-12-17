@@ -36,9 +36,11 @@ use std::path::PathBuf;
 /// move with locale.
 const EXPECTED_EXPORTS: &[&str] = &[
     "__constructor",
+    "accept_ownership",
     "approve_proposal",
     "attest",
     "can_slash",
+    "cancel_ownership_transfer",
     "deactivate",
     "deregister",
     "execute_proposal",
@@ -67,6 +69,7 @@ const EXPECTED_EXPORTS: &[&str] = &[
     "get_contracts_by_owner",
     "get_contracts_by_owner_after",
     "get_minimum_stake",
+    "get_pending_owner",
     "get_proposal",
     "get_registration_fee",
     "get_registry_stats",
@@ -88,6 +91,7 @@ const EXPECTED_EXPORTS: &[&str] = &[
     "propose_configure_minimum_stake",
     "propose_configure_staking",
     "propose_deactivate",
+    "propose_ownership_transfer",
     "propose_remove_admin",
     "propose_set_admin_weight",
     "propose_set_allowlist_enabled",

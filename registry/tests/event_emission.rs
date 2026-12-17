@@ -172,8 +172,21 @@ fn ownership_transferred_event_is_emitted() {
     let (owner, target) = register_sample(&env, &client);
     let new_owner = Address::generate(&env);
 
-    client.transfer_ownership(&owner, &target, &new_owner);
+    client.propose_ownership_transfer(&owner, &target, &new_owner);
+    client.accept_ownership(&new_owner, &target);
     assert_event_emitted(&env, &client.address, "ownership_transferred");
+}
+
+#[test]
+fn ownership_transfer_proposed_and_canceled_events_are_emitted() {
+    let (env, client, _admin) = setup();
+    let (owner, target) = register_sample(&env, &client);
+    let new_owner = Address::generate(&env);
+
+    client.propose_ownership_transfer(&owner, &target, &new_owner);
+    assert_event_emitted(&env, &client.address, "ownership_transfer_proposed");
+    client.cancel_ownership_transfer(&owner, &target);
+    assert_event_emitted(&env, &client.address, "ownership_transfer_canceled");
 }
 
 // ─── registry_upgraded ──────────────────────────────────────────────────────

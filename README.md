@@ -160,7 +160,11 @@ Registrations are also manageable after the fact:
 | `get_contracts_by_owner(owner, offset, limit)` | anyone — deprecated offset form, includes the owner's deactivated entries |
 | `update_metadata(owner, contract_id, name, description)` | the registered owner only |
 | `set_manager(owner, contract_id, manager)` | the registered owner only — grants the manager a subset of rights |
-| `transfer_ownership(caller, contract_id, new_owner)` | the current owner or the admin |
+| `propose_ownership_transfer(owner, contract_id, new_owner)` | the registered owner only — nothing changes until accepted |
+| `accept_ownership(new_owner, contract_id)` | the pending owner only |
+| `cancel_ownership_transfer(owner, contract_id)` | the registered owner only |
+| `get_pending_owner(contract_id)` | anyone |
+| `transfer_ownership(caller, contract_id, new_owner)` | the admin only — one-step recovery for a lost owner key |
 | `deactivate(caller, contract_id)` | the current owner or the admin |
 | `deregister(owner, contract_id)` | the registered owner only — entry must be deactivated and fully unstaked |
 | `stake(staker, contract_id, amount)` | anyone — a third party may stake on a registration's behalf |

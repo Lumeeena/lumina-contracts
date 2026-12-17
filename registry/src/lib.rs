@@ -179,7 +179,7 @@ const PERSISTENT_TTL_BUMP: u32 = 518_400;
 /// | 3 | `AlreadyRegistered` | A `Contract` entry already exists for this `contract_id`. | Use `update_metadata` / `set_categories` to change the existing entry, or `deregister` it first if you intend to re-register. |
 /// | 4 | `ContractNotFound` | No `Contract` entry exists for the given `contract_id`. | Check `is_registered` before calling; register the contract first with `register_contract`. |
 /// | 5 | `InvalidMetadata` | The supplied metadata failed validation (e.g. empty batch, batch larger than 100 entries). | Pass a non-empty batch of at most 100 entries and ensure each entry has a name and description. |
-/// | 6 | `NotOwner` | The caller is not the `owner` recorded on the registration. | Call from the recorded owner's address, or have the current owner call `transfer_ownership` first. |
+/// | 6 | `NotOwner` | The caller is not the `owner` recorded on the registration. | Call from the recorded owner's address, or move ownership first with `propose_ownership_transfer` and `accept_ownership`. |
 /// | 7 | `NotInitialized` | The registry has no admin set because `initialize` was never called. | Deploy with the `__constructor` bootstrap admin, or call `initialize` once with a non-empty admin set. |
 /// | 8 | `ProposalNotFound` | No proposal exists for the given `proposal_id`. | Read `get_proposal` for a valid ID; IDs are assigned sequentially starting at 0. |
 /// | 9 | `ThresholdNotMet` | The proposal has not collected enough approvals, or has not yet become ready. | Have additional admins call `approve_proposal` until `approvals.len()` reaches `get_threshold`. |
@@ -203,8 +203,8 @@ const PERSISTENT_TTL_BUMP: u32 = 518_400;
 /// | 27 | `InvalidAttestation` | Attestation label is empty, too long, or maximum reached. | Pass a non-empty label of at most 64 bytes. |
 /// | 28 | `AttestationNotFound` | Caller has no attestation to revoke on this registration. | Only revoke attestations you created. |
 /// | 29 | `OverlappingAddress` | Token or treasury address overlaps with a registered contract. | Use distinct addresses for staking config. |
-/// | 30 | `NoPendingTransfer` | No ownership transfer is currently pending for this contract. | Propose a transfer first with `propose_ownership_transfer`. |
 /// | 47 | `ReentrantCall` | A reentrant call entered a guarded external-call entrypoint while another external call was already in progress. | Do not reenter the registry from an external token callback; wait for the outer call to complete. |
+/// | 48 | `NoPendingTransfer` | No ownership transfer is pending for this registration. | Propose one first with `propose_ownership_transfer`. |
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
 #[repr(u32)]
@@ -315,6 +315,8 @@ pub enum RegistryError {
     /// A reentrant call entered a guarded external-call entrypoint while
     /// another external call was already in progress.
     ReentrantCall = 47,
+    /// No two-step ownership transfer is pending for this registration.
+    NoPendingTransfer = 48,
 }
 
 // ─── Storage shapes ────────────────────────────────────────────────────────
@@ -3829,9 +3831,83 @@ impl LuminaRegistry {
         Ok(())
     }
 
-    /// Hand a registration over to a new owner.
-    /// Only the current owner can call this (admin override removed — ownership
-    /// transfer should be driven by the owner themselves).
+    /// Offer a registration to `new_owner`. Nothing changes until they call
+    /// `accept_ownership`, so a mistyped address can be cancelled or replaced.
+    pub fn propose_ownership_transfer(
+        env: Env,
+        owner: Address,
+        contract_id: Address,
+        new_owner: Address,
+    ) -> Result<(), RegistryError> {
+        access_control::require_auth(&owner);
+
+        let entry = Self::get_contract(env.clone(), contract_id.clone())?;
+        access_control::assert_owner(&owner, &entry.owner)?;
+
+        let key = DataKey::PendingOwner(contract_id.clone());
+        env.storage().persistent().set(&key, &new_owner);
+        Self::extend_persistent_ttl(&env, &key);
+
+        env.events().publish(
+            (Symbol::new(&env, "ownership_transfer_proposed"),),
+            (contract_id, owner, new_owner),
+        );
+
+        Ok(())
+    }
+
+    /// Take ownership of a registration offered to the caller.
+    pub fn accept_ownership(
+        env: Env,
+        new_owner: Address,
+        contract_id: Address,
+    ) -> Result<(), RegistryError> {
+        access_control::require_auth(&new_owner);
+
+        let entry = Self::get_contract(env.clone(), contract_id.clone())?;
+        let pending = Self::get_pending_owner(env.clone(), contract_id)
+            .ok_or(RegistryError::NoPendingTransfer)?;
+        access_control::assert_owner_with_error(&new_owner, &pending, RegistryError::Unauthorized)?;
+
+        Self::move_ownership(&env, entry, new_owner);
+
+        Ok(())
+    }
+
+    /// Withdraw a pending transfer. Only the current owner can call this.
+    pub fn cancel_ownership_transfer(
+        env: Env,
+        owner: Address,
+        contract_id: Address,
+    ) -> Result<(), RegistryError> {
+        access_control::require_auth(&owner);
+
+        let entry = Self::get_contract(env.clone(), contract_id.clone())?;
+        access_control::assert_owner(&owner, &entry.owner)?;
+
+        let key = DataKey::PendingOwner(contract_id.clone());
+        if !env.storage().persistent().has(&key) {
+            return Err(RegistryError::NoPendingTransfer);
+        }
+        env.storage().persistent().remove(&key);
+
+        env.events().publish(
+            (Symbol::new(&env, "ownership_transfer_canceled"),),
+            (contract_id, owner),
+        );
+
+        Ok(())
+    }
+
+    /// The address a registration is currently offered to, if any.
+    pub fn get_pending_owner(env: Env, contract_id: Address) -> Option<Address> {
+        env.storage()
+            .persistent()
+            .get(&DataKey::PendingOwner(contract_id))
+    }
+
+    /// Admin-only, one-step reassignment for recovering a registration whose
+    /// owner key is lost. Owners use `propose_ownership_transfer`.
     pub fn transfer_ownership(
         env: Env,
         caller: Address,
@@ -3840,39 +3916,10 @@ impl LuminaRegistry {
     ) -> Result<(), RegistryError> {
         access_control::require_auth(&caller);
 
-        let mut entry: ContractEntry = env
-            .storage()
-            .persistent()
-            .get(&DataKey::Contract(contract_id.clone()))
-            .ok_or(RegistryError::ContractNotFound)?;
+        let entry = Self::get_contract(env.clone(), contract_id)?;
+        access_control::assert_transfer_admin(&env, &caller)?;
 
-        // Require caller to be the owner OR a member of the admin set.
-        access_control::assert_owner_or_admin(&env, &caller, &entry.owner)?;
-
-        let previous_owner = entry.owner.clone();
-        if previous_owner == new_owner {
-            return Ok(());
-        }
-
-        let mut previous_owned = Self::owner_index(&env, &previous_owner);
-        if let Some(i) = previous_owned.first_index_of(&contract_id) {
-            previous_owned.remove(i);
-            Self::set_owner_index(&env, &previous_owner, &previous_owned);
-        }
-
-        let mut new_owned = Self::owner_index(&env, &new_owner);
-        new_owned.push_back(contract_id.clone());
-        Self::set_owner_index(&env, &new_owner, &new_owned);
-
-        entry.owner = new_owner.clone();
-        env.storage()
-            .persistent()
-            .set(&DataKey::Contract(contract_id.clone()), &entry);
-
-        env.events().publish(
-            (Symbol::new(&env, "ownership_transferred"),),
-            (contract_id, previous_owner, new_owner),
-        );
+        Self::move_ownership(&env, entry, new_owner);
 
         Ok(())
     }
@@ -3881,6 +3928,40 @@ impl LuminaRegistry {
 // ─── Internal helpers ──────────────────────────────────────────────────────
 
 impl LuminaRegistry {
+    /// Reassign `entry` to `new_owner`, keeping both owner indexes in step.
+    /// Any pending proposal is dropped: it was made by the previous owner.
+    fn move_ownership(env: &Env, mut entry: ContractEntry, new_owner: Address) {
+        let contract_id = entry.contract_id.clone();
+        env.storage()
+            .persistent()
+            .remove(&DataKey::PendingOwner(contract_id.clone()));
+
+        let previous_owner = entry.owner.clone();
+        if previous_owner == new_owner {
+            return;
+        }
+
+        let mut previous_owned = Self::owner_index(env, &previous_owner);
+        if let Some(i) = previous_owned.first_index_of(&contract_id) {
+            previous_owned.remove(i);
+            Self::set_owner_index(env, &previous_owner, &previous_owned);
+        }
+
+        let mut new_owned = Self::owner_index(env, &new_owner);
+        new_owned.push_back(contract_id.clone());
+        Self::set_owner_index(env, &new_owner, &new_owned);
+
+        entry.owner = new_owner.clone();
+        env.storage()
+            .persistent()
+            .set(&DataKey::Contract(contract_id.clone()), &entry);
+
+        env.events().publish(
+            (Symbol::new(env, "ownership_transferred"),),
+            (contract_id, previous_owner, new_owner),
+        );
+    }
+
     fn verified_of(env: &Env, contract_id: &Address) -> bool {
         let key = DataKey::Verified(contract_id.clone());
         let value = env.storage().persistent().get::<DataKey, bool>(&key);
@@ -6118,7 +6199,7 @@ mod test {
         let kept = register_for(&env, &client, &owner);
         let new_owner = Address::generate(&env);
 
-        client.transfer_ownership(&owner, &target, &new_owner);
+        transfer_by_owner(&client, &owner, &target, &new_owner);
 
         let old_entries = client.get_contracts_by_owner(&owner, &0, &10);
         assert_eq!(old_entries.len(), 1);
@@ -6156,11 +6237,134 @@ mod test {
         assert_eq!(client.get_contract(&target).owner, owner);
     }
 
+    fn transfer_by_owner(
+        client: &LuminaRegistryClient,
+        owner: &Address,
+        contract_id: &Address,
+        new_owner: &Address,
+    ) {
+        client.propose_ownership_transfer(owner, contract_id, new_owner);
+        client.accept_ownership(new_owner, contract_id);
+    }
+
     #[test]
-    fn transfer_ownership_to_current_owner_is_noop() {
+    fn proposed_transfer_changes_nothing_until_accepted() {
         let (env, client, _admin) = setup();
         let (owner, target) = register_sample(&env, &client);
-        client.transfer_ownership(&owner, &target, &owner);
+        let new_owner = Address::generate(&env);
+
+        client.propose_ownership_transfer(&owner, &target, &new_owner);
+        assert_eq!(client.get_pending_owner(&target), Some(new_owner.clone()));
+        assert_eq!(client.get_contract(&target).owner, owner);
+
+        client.accept_ownership(&new_owner, &target);
+        assert_eq!(client.get_contract(&target).owner, new_owner);
+        assert_eq!(client.get_pending_owner(&target), None);
+    }
+
+    #[test]
+    fn a_mistyped_transfer_can_be_cancelled_before_acceptance() {
+        let (env, client, _admin) = setup();
+        let (owner, target) = register_sample(&env, &client);
+        let typo = Address::generate(&env);
+
+        client.propose_ownership_transfer(&owner, &target, &typo);
+        client.cancel_ownership_transfer(&owner, &target);
+
+        assert_eq!(client.get_pending_owner(&target), None);
+        assert_eq!(
+            client.try_accept_ownership(&typo, &target),
+            Err(Ok(RegistryError::NoPendingTransfer))
+        );
+        assert_eq!(client.get_contract(&target).owner, owner);
+        assert_eq!(
+            client.try_cancel_ownership_transfer(&owner, &target),
+            Err(Ok(RegistryError::NoPendingTransfer))
+        );
+    }
+
+    #[test]
+    fn only_the_pending_owner_can_accept() {
+        let (env, client, _admin) = setup();
+        let (owner, target) = register_sample(&env, &client);
+        let new_owner = Address::generate(&env);
+        let wrong = Address::generate(&env);
+
+        client.propose_ownership_transfer(&owner, &target, &new_owner);
+
+        assert_eq!(
+            client.try_accept_ownership(&wrong, &target),
+            Err(Ok(RegistryError::Unauthorized))
+        );
+        assert_eq!(client.get_contract(&target).owner, owner);
+        assert_eq!(client.get_pending_owner(&target), Some(new_owner));
+    }
+
+    #[test]
+    fn only_the_owner_can_propose_or_cancel() {
+        let (env, client, _admin) = setup();
+        let (owner, target) = register_sample(&env, &client);
+        let stranger = Address::generate(&env);
+
+        assert_eq!(
+            client.try_propose_ownership_transfer(&stranger, &target, &stranger),
+            Err(Ok(RegistryError::NotOwner))
+        );
+        client.propose_ownership_transfer(&owner, &target, &stranger);
+        assert_eq!(
+            client.try_cancel_ownership_transfer(&stranger, &target),
+            Err(Ok(RegistryError::NotOwner))
+        );
+    }
+
+    #[test]
+    fn owner_cannot_transfer_in_one_step() {
+        let (env, client, _admin) = setup();
+        let (owner, target) = register_sample(&env, &client);
+        let new_owner = Address::generate(&env);
+
+        assert_eq!(
+            client.try_transfer_ownership(&owner, &target, &new_owner),
+            Err(Ok(RegistryError::Unauthorized))
+        );
+        assert_eq!(client.get_contract(&target).owner, owner);
+    }
+
+    #[test]
+    fn admin_transfer_drops_the_pending_proposal() {
+        let (env, client, admin) = setup();
+        let (owner, target) = register_sample(&env, &client);
+        let proposed = Address::generate(&env);
+        let recovered = Address::generate(&env);
+
+        client.propose_ownership_transfer(&owner, &target, &proposed);
+        client.transfer_ownership(&admin, &target, &recovered);
+
+        assert_eq!(client.get_pending_owner(&target), None);
+        assert_eq!(
+            client.try_accept_ownership(&proposed, &target),
+            Err(Ok(RegistryError::NoPendingTransfer))
+        );
+        assert_eq!(client.get_contract(&target).owner, recovered);
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Auth, InvalidAction)")]
+    fn accept_ownership_without_new_owner_signature_panics() {
+        let (env, client, _admin) = setup();
+        let (owner, target) = register_sample(&env, &client);
+        let new_owner = Address::generate(&env);
+        client.propose_ownership_transfer(&owner, &target, &new_owner);
+
+        env.set_auths(&[]);
+        client.accept_ownership(&new_owner, &target);
+    }
+
+    #[test]
+    fn transfer_ownership_to_current_owner_is_noop() {
+        let (env, client, admin) = setup();
+        let (owner, target) = register_sample(&env, &client);
+        client.transfer_ownership(&admin, &target, &owner);
         let entries = client.get_contracts_by_owner(&owner, &0, &10);
         assert_eq!(entries.len(), 1);
     }
@@ -6392,7 +6596,7 @@ mod test {
         let (owner, target) = register_sample(&env, &client);
         let new_owner = Address::generate(&env);
 
-        client.transfer_ownership(&owner, &target, &new_owner);
+        transfer_by_owner(&client, &owner, &target, &new_owner);
 
         // Admin deactivation goes through governance.
         let pid = client.propose_deactivate(&a1, &target);
@@ -6405,27 +6609,27 @@ mod test {
     }
 
     #[test]
-    fn transfer_ownership_succeeds_with_real_owner_signature() {
-        let (env, client, _admin) = setup();
+    fn transfer_ownership_succeeds_with_real_admin_signature() {
+        let (env, client, admin) = setup();
         let (owner, target) = register_sample(&env, &client);
         let new_owner = Address::generate(&env);
 
         env.mock_auths(&[MockAuth {
-            address: &owner,
+            address: &admin,
             invoke: &MockAuthInvoke {
                 contract: &client.address,
                 fn_name: "transfer_ownership",
-                args: (owner.clone(), target.clone(), new_owner.clone()).into_val(&env),
+                args: (admin.clone(), target.clone(), new_owner.clone()).into_val(&env),
                 sub_invokes: &[],
             },
         }]);
-        client.transfer_ownership(&owner, &target, &new_owner);
+        client.transfer_ownership(&admin, &target, &new_owner);
         assert_single_auth(
             &env,
-            &owner,
+            &admin,
             &client.address,
             "transfer_ownership",
-            (owner.clone(), target.clone(), new_owner.clone()).into_val(&env),
+            (admin.clone(), target.clone(), new_owner.clone()).into_val(&env),
             std::vec![],
         );
         assert_eq!(client.get_contract(&target).owner, new_owner);
@@ -6434,8 +6638,8 @@ mod test {
     #[test]
     #[should_panic(expected = "Error(Auth, InvalidAction)")]
     fn transfer_ownership_without_caller_signature_panics() {
-        let (env, client, _admin) = setup();
-        let (owner, target) = register_sample(&env, &client);
+        let (env, client, admin) = setup();
+        let (_owner, target) = register_sample(&env, &client);
         let new_owner = Address::generate(&env);
 
         env.mock_auths(&[MockAuth {
@@ -6443,11 +6647,11 @@ mod test {
             invoke: &MockAuthInvoke {
                 contract: &client.address,
                 fn_name: "transfer_ownership",
-                args: (owner.clone(), target.clone(), new_owner.clone()).into_val(&env),
+                args: (admin.clone(), target.clone(), new_owner.clone()).into_val(&env),
                 sub_invokes: &[],
             },
         }]);
-        client.transfer_ownership(&owner, &target, &new_owner);
+        client.transfer_ownership(&admin, &target, &new_owner);
     }
 
     #[test]
@@ -8039,7 +8243,7 @@ mod test {
         let target = register_in(&env, &client, &owner, &[Category::DeFi]);
         let new_owner = Address::generate(&env);
 
-        client.transfer_ownership(&owner, &target, &new_owner);
+        transfer_by_owner(&client, &owner, &target, &new_owner);
 
         // The old owner has lost the right to refile it; the new one has it.
         assert_eq!(
@@ -8065,7 +8269,7 @@ mod test {
         let pid = client.propose_set_verified(&admin, &target, &true);
         pass_proposal(&env, &client, &admin, pid);
 
-        client.transfer_ownership(&owner, &target, &new_owner);
+        transfer_by_owner(&client, &owner, &target, &new_owner);
 
         let profile = client.get_contract_profile(&target);
         assert_eq!(profile.entry.owner, new_owner);
