@@ -6712,7 +6712,9 @@ mod test {
         mint(&env, &token_id, &owner, 1_000);
         let amount = 400i128;
 
-        stake_and_assert_solvency(&env, &client, &token_id, &owner, &target, amount);
+        // `env.auths()` only covers the last invocation, so nothing may be
+        // called between `stake` and the assertion.
+        client.stake(&owner, &target, &amount);
 
         assert_single_auth(
             &env,

@@ -900,7 +900,9 @@ fn every_external_token_call_path_is_guarded() {
             .unwrap_or_else(|| panic!("entrypoint `{fn_name}` not found in registry/src/lib.rs"));
         let snippet = &prod_code[start..(start + 600).min(prod_code.len())];
         assert!(
-            snippet.contains("ReentrancyGuard::enter(&env)?"),
+            // Helpers already hold `env` as a reference.
+            snippet.contains("ReentrancyGuard::enter(&env)?")
+                || snippet.contains("ReentrancyGuard::enter(env)?"),
             "entrypoint `{fn_name}` must acquire `ReentrancyGuard::enter(&env)?`"
         );
     }

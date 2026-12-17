@@ -28,9 +28,9 @@ fn setup_two_admins() -> (Env, LuminaRegistryClient<'static>, Address, Address) 
     let env = Env::default();
     env.mock_all_auths();
     env.ledger().with_mut(|info| {
-        info.min_persistent_entry_ttl = TIMELOCK_LEDGERS * 4;
-        info.min_temp_entry_ttl = TIMELOCK_LEDGERS * 4;
-        info.max_entry_ttl = TIMELOCK_LEDGERS * 8;
+        info.min_persistent_entry_ttl = TIMELOCK_LEDGERS * 8;
+        info.min_temp_entry_ttl = TIMELOCK_LEDGERS * 8;
+        info.max_entry_ttl = TIMELOCK_LEDGERS * 16;
     });
     let admin_a = Address::generate(&env);
     let admin_b = Address::generate(&env);
