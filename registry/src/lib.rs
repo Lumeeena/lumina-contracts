@@ -1210,7 +1210,7 @@ impl LuminaRegistry {
         let admins = Self::admin_index(&env);
         access_control::assert_admin(&admins, &proposer)?;
 
-        if new_threshold == 0 || new_threshold > admins.len() {
+        if new_threshold == 0 || new_threshold > Self::total_admin_weight(&env) {
             return Err(RegistryError::InvalidThreshold);
         }
 
