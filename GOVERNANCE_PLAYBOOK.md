@@ -234,6 +234,78 @@ Avoid this state at all costs by keeping the rotation batches atomic.
 
 ---
 
+## 7. Proposal deposit
+
+Governance can require a deposit for opening a proposal. It is taken from the
+proposer in the configured stake token and held by the registry. Zero, the
+default, disables it. A batch costs one deposit.
+
+Check the current amount (in the token's smallest unit) before proposing:
+
+```bash
+stellar contract invoke --id lumina-registry --network testnet --source <any-identity> -- get_proposal_deposit
+```
+
+While it is non-zero, every `propose_*` call charges it, including
+`propose_set_paused` and a proposal to change or disable the deposit. The call
+fails if the proposer cannot pay.
+
+### 7.1 Setting the deposit
+
+Staking must already be configured (see `DEPLOY.md`, "Opening staking"). Use
+`--amount 0` to disable the deposit. Negative amounts are rejected.
+
+```bash
+stellar contract invoke --id lumina-registry --network testnet --source <proposer-identity> \
+  -- propose_set_proposal_deposit --proposer <proposer-G...> --amount <base-units>
+stellar contract invoke --id lumina-registry --network testnet --source <admin-identity> \
+  -- approve_proposal --admin <admin-G...> --proposal_id <id>
+# After the threshold is reached and TIMELOCK_LEDGERS have passed:
+stellar contract invoke --id lumina-registry --network testnet --source <executor-identity> \
+  -- execute_proposal --executor <executor-G...> --proposal_id <id>
+```
+
+A change applies to proposals opened afterwards. Deposits already held keep the
+amount that was paid.
+
+### 7.2 Recovering your deposit
+
+The only way to recover a deposit is to get the proposal executed. A successful
+`execute_proposal` refunds the amount paid to the **proposer**, whoever executes
+it. If execution fails, the deposit stays held and you can retry.
+
+There is no cancel or withdraw call. Abandoning a proposal does not return the
+deposit, and executing one you no longer want applies its action.
+
+### 7.3 Forfeiture
+
+A deposit becomes forfeitable 345,600 ledgers (roughly 20 to 24 days) after it
+was paid, if the proposal has not executed. Reaching the threshold does not stop
+this clock. Record the ledger of your `propose_*` transaction, because
+`get_proposal` does not return it.
+
+**Anyone** may then send the deposit to the treasury. It is not automatic:
+
+```bash
+stellar contract invoke --id lumina-registry --network testnet --source <any-identity> \
+  -- forfeit_stale_proposal_deposit --proposal_id <id>
+```
+
+Until someone does, a successful execution still refunds the proposer.
+Forfeiture does not cancel the proposal: it can still be executed, with no
+refund.
+
+### 7.4 Before changing the stake token
+
+Refunds and forfeits are paid in the stake token configured **at that moment**,
+not the one originally deposited. Do not execute a `ConfigureStaking` proposal
+that changes the token while any deposit is held.
+
+Events to monitor: `proposal_deposit_set`, `proposal_deposit_refunded` and
+`proposal_deposit_forfeited`.
+
+---
+
 *This playbook is binding on the admin set alongside `DEPLOY.md` and
 `GOVERNANCE_RECOVERY.md`. Material changes require a governance
 proposal. A new admin should be able to participate correctly from this

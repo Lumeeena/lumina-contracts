@@ -229,6 +229,10 @@ Proposal actions cover:
 - allowlist, registration rate limit, registration fee, and minimum stake;
 - treasury withdrawal.
 
+Proposals can also pause and unpause the registry. See the
+[emergency pause runbook](DEPLOY.md#emergency-pause-runbook) for the procedure
+and for what pause blocks.
+
 The chosen durations are constants, not magic numbers inline, and are grouped
 by risk:
 

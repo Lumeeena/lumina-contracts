@@ -73,7 +73,7 @@
 //! accidentally during a refactor, every entrypoint that calls out to an
 //! external token contract (`execute_proposal`, `register_contract`,
 //! `register_contracts`, `stake`, and `withdraw_stake`) also acquires an
-//! explicit contract-wide [`ReentrancyGuard`] backed by temporary storage
+//! explicit contract-wide `ReentrancyGuard` backed by temporary storage
 //! (`DataKey::ReentrancyLock`).
 //!
 //! **The guard complements, and does not replace, correct ordering.** Making
@@ -785,7 +785,7 @@ pub const ALLOWLISTED_TTL_EXTEND_TO: u32 = 3_110_400;
 #[contracttype]
 pub enum DataKey {
     // ── Governance ──────────────────────────────────────────────────────────
-    /// Vec<Address> — the current admin set.
+    /// `Vec<Address>` — the current admin set.
     Admins,
     /// u32 — number of approvals required to pass a proposal. Under weighted
     /// voting (#247) this is the minimum summed **weight** instead of the
@@ -825,17 +825,17 @@ pub enum DataKey {
     TotalRegistered,
     /// Contract(Address) — the stored entry for one registered contract.
     Contract(Address),
-    /// Vec<Address> — list of contracts registered by a specific owner.
+    /// `Vec<Address>` — list of contracts registered by a specific owner.
     OwnerContracts(Address),
     /// u64 — the Unix timestamp of when the contract was registered.
     ContractTimestamp(Address),
-    /// Legacy Vec<Address> — retained so old instance-backed deployments can be
+    /// Legacy `Vec<Address>` — retained so old instance-backed deployments can be
     /// migrated to the chunked persistent index on first access.
     AllContracts,
     /// u32 — number of entries in the chunked persistent `AllContracts` index.
     AllContractsLength,
 
-    /// Vec<Address> — one chunk of the insertion-ordered global registration list.
+    /// `Vec<Address>` — one chunk of the insertion-ordered global registration list.
     AllContractsPage(u32),
 
     Expiry(Address),
@@ -857,8 +857,7 @@ pub enum DataKey {
     StakeOf(Address, Address),
     /// bool — governance-attested verified status.
     Verified(Address),
-    /// Vec<SlashRecord> — the most recent slashes levied, oldest first,
-    /// capped at [`MAX_SLASH_HISTORY`]. Older records are pruned; the
+    /// `Vec<SlashRecord>` — the most recent slashes levied, oldest first. The
     /// lifetime total lives in `Reputation::slashed_total`.
     Slashes(Address),
     /// u32 — ledger before which `withdraw_stake` is refused.
@@ -869,9 +868,9 @@ pub enum DataKey {
     // ── Category taxonomy ───────────────────────────────────────────────────
     /// u32 — number of active registrations in a category.
     CategoryCount(Category),
-    /// Vec<Category> — the categories a registration declared, deduplicated.
+    /// `Vec<Category>` — the categories a registration declared, deduplicated.
     Categories(Address),
-    /// Vec<Address> — insertion-ordered registrations in one category.
+    /// `Vec<Address>` — insertion-ordered registrations in one category.
     ///
     /// Persistent rather than instance, following `OwnerContracts`: these grow
     /// with the number of registrations, and instance storage is a single
@@ -895,7 +894,7 @@ pub enum DataKey {
     RegistrationFee,
 
     // ── Tags ────────────────────────────────────────────────────────────────
-    /// Vec<String> — owner-set normalized tags for a registration.
+    /// `Vec<String>` — owner-set normalized tags for a registration.
     Tags(Address),
 
     // ── Succession ──────────────────────────────────────────────────────────
@@ -903,7 +902,7 @@ pub enum DataKey {
     SupersededBy(Address),
 
     // ── Third-party attestations ────────────────────────────────────────────
-    /// Vec<Attestation> — third-party attestations on a registration, oldest
+    /// `Vec<Attestation>` — third-party attestations on a registration, oldest
     /// first. Kept beside `ContractEntry` rather than inside it, for the same
     /// reason as `Reputation`: a new field on `ContractEntry` would break every
     /// entry already written (see the upgrade-compatibility rules above),
@@ -917,7 +916,7 @@ pub enum DataKey {
     // ── Registry statistics ────────────────────────────────────────────────
     /// i128 — total staked across all registrations.
     TotalStaked,
-    /// Vec<Address> — insertion-ordered stakers backing one registration.
+    /// `Vec<Address>` — insertion-ordered stakers backing one registration.
     /// Needed to enumerate whose stake a slash takes, and to report the
     /// per-registration total as the sum over stakers.
     Stakers(Address),
@@ -1829,7 +1828,7 @@ impl LuminaRegistry {
     /// Callable by anyone once those conditions are satisfied.
     /// The executor's address is recorded for audit purposes.
     ///
-    /// Guarded by [`ReentrancyGuard`] because proposal actions (`ConfigureStaking`,
+    /// Guarded by `ReentrancyGuard` because proposal actions (`ConfigureStaking`,
     /// `Slash`, `WithdrawFromTreasury`, and `Batch` containing them) call out to
     /// external token contracts. The guard complements, and does not replace,
     /// checks-effects-interactions ordering.
@@ -2165,7 +2164,7 @@ impl LuminaRegistry {
     /// collapsed, so passing the same category twice indexes it once. Use
     /// [`Category::Other`] if none of the vocabulary fits.
     ///
-    /// Guarded by [`ReentrancyGuard`] because fee collection calls out to the
+    /// Guarded by `ReentrancyGuard` because fee collection calls out to the
     /// configured stake token contract. Complements, does not replace, CEI
     /// ordering.
     pub fn register_contract(
@@ -2291,7 +2290,7 @@ impl LuminaRegistry {
     /// The combined count of new registrations is subject to the per-owner cap
     /// if registration rate limiting is enabled.
     ///
-    /// Guarded by [`ReentrancyGuard`] because batch fee collection calls out to
+    /// Guarded by `ReentrancyGuard` because batch fee collection calls out to
     /// the configured stake token contract. Complements, does not replace, CEI
     /// ordering.
     pub fn register_contracts(
@@ -2683,7 +2682,7 @@ impl LuminaRegistry {
 
     /// Post collateral against a registration.
     ///
-    /// Guarded by [`ReentrancyGuard`] because depositing collateral calls out to
+    /// Guarded by `ReentrancyGuard` because depositing collateral calls out to
     /// the configured stake token contract. Complements, does not replace, CEI
     /// ordering.
     pub fn stake(
@@ -2772,7 +2771,7 @@ impl LuminaRegistry {
 
     /// Reclaim the full remaining stake for a registration.
     ///
-    /// Guarded by [`ReentrancyGuard`] because returning collateral calls out to
+    /// Guarded by `ReentrancyGuard` because returning collateral calls out to
     /// the configured stake token contract. Complements, does not replace, CEI
     /// ordering.
     pub fn withdraw_stake(

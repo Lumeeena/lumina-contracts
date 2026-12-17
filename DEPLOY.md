@@ -5,6 +5,8 @@ works without it. Deploy (or reuse the existing testnet deployment below) when
 you want the indexer to discover contracts from a live on-chain manifest
 instead of (or in addition to) a static `INDEXED_CONTRACT_IDS` list.
 
+> **Incident in progress?** Go to the [emergency pause runbook](#emergency-pause-runbook).
+
 ## Already deployed on testnet
 
 ```
@@ -329,6 +331,69 @@ stellar contract invoke --id lumina-registry --source lumina-deployer \
 
 `get_active_profiles` is `get_active_contracts` with each entry's stake and
 verified status attached — one call for a discovery client that wants both.
+
+## Emergency pause runbook
+
+Pausing is a governance action, not an instant switch. It takes a proposal,
+threshold approval and the full timelock.
+
+### What pause blocks
+
+| Entrypoint | While paused |
+|---|---|
+| `register_contract` | **Blocked** with `Paused` (error 45) |
+| `set_categories` | **Blocked** with `Paused` (error 45) |
+| Every other write, including `register_contracts`, `stake` and `withdraw_stake` | Allowed |
+| Governance (`propose_*`, `approve_proposal`, `execute_proposal`) | Allowed, so the registry can be unpaused |
+| Reads | Allowed |
+
+Pause does **not** stop new registrations made through `register_contracts`, or
+new stake deposits. Do not rely on it to contain an incident in those paths.
+The per-entrypoint policy is tracked in
+[#427](https://github.com/Lumeeena/lumina-contracts/issues/427).
+
+### Timelock
+
+Pause and unpause both wait `TIMELOCK_LEDGERS` (17,280 ledgers, roughly 24 to
+29 hours at 5 to 6 seconds per ledger), counted from the ledger on which
+approvals reach the threshold. There is no faster emergency path.
+
+### Pause
+
+Each `--source` must be the identity whose address is passed to that call,
+because the registry requires that address to sign. If a
+[proposal deposit](./GOVERNANCE_PLAYBOOK.md#7-proposal-deposit) is configured,
+the proposer pays it.
+
+```bash
+# 1. Propose. Prints the proposal ID.
+stellar contract invoke --id lumina-registry --network testnet --source <proposer-identity> \
+  -- propose_set_paused --proposer <proposer-G...> --paused true
+
+# 2. Repeat for each admin until the threshold is reached.
+stellar contract invoke --id lumina-registry --network testnet --source <admin-identity> \
+  -- approve_proposal --admin <admin-G...> --proposal_id <id>
+
+# 3. Read ready_at. 4294967295 means the threshold has not been reached.
+stellar contract invoke --id lumina-registry --network testnet --source <any-identity> \
+  -- get_proposal --proposal_id <id>
+
+# 4. At ledger ready_at + 17280 or later, execute.
+stellar contract invoke --id lumina-registry --network testnet --source <executor-identity> \
+  -- execute_proposal --executor <executor-G...> --proposal_id <id>
+
+# 5. Confirm "paused": true.
+stellar contract invoke --id lumina-registry --network testnet --source <any-identity> -- get_contract_config
+```
+
+### Unpause
+
+Run the same five steps with `--paused false`, then confirm `"paused": false`.
+It is a new proposal with its own approvals and timelock.
+
+A ready proposal does not expire, and anyone can execute it once its timelock
+has passed. Check for unexecuted pause or unpause proposals so that a stale one
+does not reverse your decision later.
 
 ## Upgrading a live registry
 
