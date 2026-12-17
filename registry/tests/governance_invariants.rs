@@ -159,6 +159,14 @@ fn threshold_guard_is_what_keeps_the_admin_set_non_empty() {
     let a2 = admins.get(1).unwrap();
     let a3 = admins.get(2).unwrap();
 
+    // 3 admins, threshold 3: a removal would leave the threshold unsatisfiable,
+    // so the threshold guard refuses it.
+    set_threshold(&env, &client, 3);
+    let pid = client.propose_remove_admin(&a1, &a3);
+    approve_and_wait(&env, &client, pid);
+    assert_execution_fails_with(&env, &client, pid, RegistryError::InvalidThreshold);
+    assert_governance_invariants(&client);
+
     // 3 admins, threshold 2: one removal is allowed.
     set_threshold(&env, &client, 2);
     let pid = client.propose_remove_admin(&a1, &a3);
@@ -167,18 +175,16 @@ fn threshold_guard_is_what_keeps_the_admin_set_non_empty() {
     assert_governance_invariants(&client);
     assert_eq!(client.get_admins().len(), 2);
 
-    // 2 admins, threshold 2: removing either one would leave the threshold
-    // unsatisfiable, and in particular the set could never reach empty. The
-    // removal must be refused by the threshold guard itself.
+    // 2 admins: the MIN_ADMINS floor is checked first and refuses any removal,
+    // so the set can never reach empty.
     let pid = client.propose_remove_admin(&a1, &a2);
     approve_and_wait(&env, &client, pid);
-    assert_execution_fails_with(&env, &client, pid, RegistryError::InvalidThreshold);
+    assert_execution_fails_with(&env, &client, pid, RegistryError::AdminSetTooSmall);
     assert_governance_invariants(&client);
     assert_eq!(client.get_admins().len(), 2);
 
     // Lowering the threshold to 1 removes the threshold objection; the floor
-    // at MIN_ADMINS still keeps the set non-empty. Both guards, checked here
-    // as real behaviour, not as an implication of each other.
+    // at MIN_ADMINS still refuses the removal.
     set_threshold(&env, &client, 1);
     let pid = client.propose_remove_admin(&a1, &a2);
     approve_and_wait(&env, &client, pid);
@@ -252,13 +258,10 @@ fn mixed_removal_and_threshold_changes_preserve_the_invariant() {
     set_threshold(&env, &client, 2);
     assert_eq!(client.get_threshold(), 2);
 
-    // Removing either admin would leave one against a threshold of two: the
-    // RemoveAdmin guard. With MIN_ADMINS = 2 the alternative guard cannot be
-    // what refuses it, so removing this check lets the set fall below the
-    // threshold here.
+    // Removing either admin would leave one, below MIN_ADMINS.
     let removal = client.propose_remove_admin(&a1, &a2);
     approve_and_wait(&env, &client, removal);
-    assert_execution_fails_with(&env, &client, removal, RegistryError::InvalidThreshold);
+    assert_execution_fails_with(&env, &client, removal, RegistryError::AdminSetTooSmall);
     assert_governance_invariants(&client);
     assert_eq!(client.get_admins().len(), 2);
 

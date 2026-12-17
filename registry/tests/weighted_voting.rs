@@ -150,13 +150,10 @@ fn removing_heavy_admin_must_leave_enough_weight_for_threshold() {
 
 #[test]
 fn change_threshold_cannot_exceed_total_weight() {
-    let (env, client, admin_a, _admin_b) = setup_two_admins();
+    let (_env, client, admin_a, _admin_b) = setup_two_admins();
     // Total weight is 2, so 3 must be rejected.
-    let pid = client.propose_change_threshold(&admin_a, &3u32);
-    client.approve_proposal(&admin_a, &pid);
-    advance_timelock(&env);
     assert_eq!(
-        client.try_execute_proposal(&admin_a, &pid),
+        client.try_propose_change_threshold(&admin_a, &3u32),
         Err(Ok(RegistryError::InvalidThreshold))
     );
 }

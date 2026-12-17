@@ -157,22 +157,16 @@ fn executing_admin_removal_rejects_threshold_violation() {
         &env,
         &client,
         &admin,
-        client.propose_change_threshold(&admin, &2u32),
+        client.propose_change_threshold(&admin, &3u32),
     );
-    assert_eq!(client.get_threshold(), 2);
+    assert_eq!(client.get_threshold(), 3);
 
-    // 3 admins, threshold 2: removing one still satisfies the threshold.
-    let first_remove = client.propose_remove_admin(&admin, &third);
-    client.approve_proposal(&admin, &first_remove);
-    client.approve_proposal(&second, &first_remove);
-    advance_ledger(&env, TIMELOCK_LEDGERS);
-    client.execute_proposal(&admin, &first_remove);
-    assert_eq!(client.get_admins().len(), 2);
-
-    // Now removing another would leave 1 < threshold 2.
+    // Removing anyone would leave 2 admins < threshold 3, while still meeting
+    // MIN_ADMINS.
     let second_remove = client.propose_remove_admin(&admin, &second);
     client.approve_proposal(&admin, &second_remove);
     client.approve_proposal(&second, &second_remove);
+    client.approve_proposal(&third, &second_remove);
     advance_ledger(&env, TIMELOCK_LEDGERS);
 
     assert_eq!(
@@ -180,6 +174,6 @@ fn executing_admin_removal_rejects_threshold_violation() {
         Err(Ok(RegistryError::InvalidThreshold))
     );
     assert!(!client.get_proposal(&second_remove).executed);
-    assert_eq!(client.get_admins().len(), 2);
-    assert_eq!(client.get_threshold(), 2);
+    assert_eq!(client.get_admins().len(), 3);
+    assert_eq!(client.get_threshold(), 3);
 }

@@ -5588,20 +5588,18 @@ mod test {
     #[test]
     fn remove_admin_that_would_violate_threshold_fails() {
         let (env, client, a1, a2, _a3) = setup_multisig();
-        // threshold=2, admins=3; removing one leaves 2 which still satisfies.
-        // But if we try to remove a second one that'd leave 1 < threshold=2.
-        let pid1 = client.propose_remove_admin(&a1, &a2);
-        client.approve_proposal(&a1, &pid1);
-        // need second approval
-        let a3 = client.get_admins().get(2).unwrap();
-        client.approve_proposal(&a3, &pid1);
+        // Raise the threshold to 3 of 3, so removing anyone leaves 2 < 3 while
+        // still meeting MIN_ADMINS.
+        let raise = client.propose_change_threshold(&a1, &3);
+        client.approve_proposal(&a1, &raise);
+        client.approve_proposal(&a2, &raise);
         advance_ledger(&env, TIMELOCK_LEDGERS);
-        // Still ok: 3-1=2 >= threshold=2.
-        client.execute_proposal(&a1, &pid1);
+        client.execute_proposal(&a1, &raise);
 
-        // Now admins = {a1, a3}, threshold=2.  Removing a3 would leave 1 < 2.
-        let pid2 = client.propose_remove_admin(&a1, &a3);
+        let a3 = client.get_admins().get(2).unwrap();
+        let pid2 = client.propose_remove_admin(&a1, &a2);
         client.approve_proposal(&a1, &pid2);
+        client.approve_proposal(&a2, &pid2);
         client.approve_proposal(&a3, &pid2);
         advance_ledger(&env, TIMELOCK_LEDGERS);
         assert_eq!(
