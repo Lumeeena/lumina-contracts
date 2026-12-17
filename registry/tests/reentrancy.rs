@@ -883,7 +883,9 @@ fn every_external_token_call_path_is_guarded() {
 
     // Every entrypoint that calls out to a token (directly or via apply_action).
     let guarded_entrypoints = [
+        "create_proposal",
         "execute_proposal",
+        "forfeit_stale_proposal_deposit",
         "register_contract",
         "register_contracts",
         "stake",
@@ -892,7 +894,7 @@ fn every_external_token_call_path_is_guarded() {
 
     // Verify each guarded entrypoint acquires ReentrancyGuard::enter(&env)?.
     for fn_name in guarded_entrypoints {
-        let marker = std::format!("pub fn {fn_name}(");
+        let marker = std::format!("fn {fn_name}(");
         let start = prod_code
             .find(&marker)
             .unwrap_or_else(|| panic!("entrypoint `{fn_name}` not found in registry/src/lib.rs"));
@@ -904,10 +906,11 @@ fn every_external_token_call_path_is_guarded() {
     }
 
     // Walk every `token::Client::new` occurrence in production code and confirm
-    // its enclosing function is either one of the guarded entrypoints or
-    // `apply_action` (which is called only from `execute_proposal` and itself).
+    // its enclosing function is either one of the guarded functions, or
+    // `apply_action` / `refund_proposal_deposit` (called only under
+    // `execute_proposal`).
     let mut allowed_enclosing: std::vec::Vec<&str> = guarded_entrypoints.to_vec();
-    allowed_enclosing.push("apply_action");
+    allowed_enclosing.extend(["apply_action", "refund_proposal_deposit"]);
 
     let mut current_fn = "<top-level>";
     let mut token_call_count = 0usize;
@@ -951,6 +954,12 @@ fn every_external_token_call_path_is_guarded() {
             assert!(
                 current_fn == "execute_proposal" || current_fn == "apply_action",
                 "`Self::apply_action` called from unguarded function `{current_fn}`"
+            );
+        }
+        if trimmed.contains("Self::refund_proposal_deposit(") {
+            assert_eq!(
+                current_fn, "execute_proposal",
+                "`Self::refund_proposal_deposit` called from an unguarded function"
             );
         }
     }

@@ -1607,6 +1607,7 @@ impl LuminaRegistry {
         env: Env,
         proposal_id: u32,
     ) -> Result<(), RegistryError> {
+        let _reentrancy_guard = ReentrancyGuard::enter(&env)?;
         let proposal = Self::load_proposal(&env, proposal_id)?;
         if proposal.executed {
             return Err(RegistryError::ProposalDepositNotForfeitable);
@@ -4136,6 +4137,8 @@ impl LuminaRegistry {
         proposer: Address,
         action: ProposalAction,
     ) -> Result<u32, RegistryError> {
+        // Collecting a deposit calls out to the stake token.
+        let _reentrancy_guard = ReentrancyGuard::enter(env)?;
         let id: u32 = env
             .storage()
             .instance()
