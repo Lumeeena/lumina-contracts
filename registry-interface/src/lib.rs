@@ -176,6 +176,10 @@ pub trait RegistryInterface {
     /// or that was never registered.
     fn get_tags(env: Env, contract_id: Address) -> Vec<String>;
 
+    /// The address a registration is offered to in a two-step ownership
+    /// transfer, if one is pending.
+    fn get_pending_owner(env: Env, contract_id: Address) -> Option<Address>;
+
     /// One page of active registrations filed under `category`, in
     /// registration order.
     ///

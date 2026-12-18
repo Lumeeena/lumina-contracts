@@ -189,7 +189,7 @@ fn load_spec() -> Spec {
 /// table is the third written-down artifact, and
 /// `the_published_trait_declares_exactly_this_surface` checks the two against
 /// each other.
-const READ_ONLY_SURFACE: [(&str, &str, &str); 34] = [
+const READ_ONLY_SURFACE: [(&str, &str, &str); 35] = [
     ("get_version", "", "U32"),
     ("get_admin", "", "Result<Address, RegistryError>"),
     ("get_admins", "", "Result<Vec<Address>, RegistryError>"),
@@ -201,6 +201,11 @@ const READ_ONLY_SURFACE: [(&str, &str, &str); 34] = [
     ),
     ("get_categories", "contract_id: Address", "Vec<Category>"),
     ("get_tags", "contract_id: Address", "Vec<String>"),
+    (
+        "get_pending_owner",
+        "contract_id: Address",
+        "Option<Address>",
+    ),
     (
         "get_active_contracts_by_category",
         "category: Category, offset: U32, limit: U32",

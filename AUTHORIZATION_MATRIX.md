@@ -72,21 +72,22 @@ executes. Exceptions are called out in the "Notes" column.
 | Entrypoint | Caller | Notes |
 | --- | --- | --- |
 | `execute_proposal` | anyone | Caller only has to `require_auth` so their fees are charged. The proposal must already have reached threshold and cleared timelock. |
-| `renew` | anyone | Pays rent to extend a registration's TTL. |
 | `prune_category` | anyone | Compacts an expired slot out of a category index. |
 | `prune_all_contracts` | anyone | Same, for the global list. |
 
 ## Owner
 
 Each of these is signed by the registration's current owner (the address on
-`ContractEntry.owner`). The only exception is `transfer_ownership`, which
-also accepts the admin — called out below.
+`ContractEntry.owner`). The two exceptions are `accept_ownership`, signed by
+the pending owner, and `transfer_ownership`, signed by an admin — both called
+out below.
 
 | Entrypoint | Caller | Notes |
 | --- | --- | --- |
 | `register_contract` | owner | The caller becomes the owner of the new entry. |
 | `register_contracts` | owner | Batched form of `register_contract`. The owner owns every entry in the batch. |
 | `deactivate` | owner | Instant for the owner; admins go through `propose_deactivate`. |
+| `renew` | owner | Moves the registration's expiry forward. |
 | `deregister` | owner | The registration must be deactivated and hold no stake first. |
 | `set_categories` | owner | |
 | `set_tags` | owner | |
@@ -94,7 +95,10 @@ also accepts the admin — called out below.
 | `update_metadata` | owner | |
 | `update_metadata_uri` | owner | |
 | `respond_to_slash` | owner | One response per slash record. See `SLASH_PROJECT_RESPONSE.md`. |
-| `transfer_ownership` | current owner **or** admin | The admin branch is here on purpose: it is auditable and governance can argue over its use, but it exists so a lost owner key does not permanently freeze a registration. |
+| `propose_ownership_transfer` | owner | Changes nothing until the offer is accepted. |
+| `cancel_ownership_transfer` | owner | |
+| `accept_ownership` | the pending owner | |
+| `transfer_ownership` | admin only | One-step recovery for a lost owner key. Drops any pending offer. |
 
 ## Staker
 
@@ -130,16 +134,12 @@ none calls `require_auth`. They are not listed individually here —
 - `execute_proposal` is permissionless, not admin-only. It has no
   decision power — it just moves a proposal that has already passed
   through to its side effects.
-- `transfer_ownership` accepts the admin as caller, not just the current
-  owner. This is intentional: without it a lost owner key is a permanent
-  freeze. The alternative (an admin recovery proposal) exists downstream
-  via `propose_deactivate` and `register_contract`, but it costs the
-  registration's history.
+- `transfer_ownership` is signed by an admin, not the owner. This is
+  intentional: without it a lost owner key is a permanent freeze. Owners use
+  the two-step `propose_ownership_transfer` / `accept_ownership` flow.
 - `deactivate` is **owner only**, not admin. Admins deactivating someone
   else's registration go through `propose_deactivate`, which is why the
   two live side by side.
-- `renew` is permissionless. Anyone paying to extend a registration's
-  TTL is a help, not a privilege.
 - `__constructor` and `initialize` have no caller check beyond their
   signatures. They become unreachable after the first successful run
   (`AlreadyInitialized` thereafter), so their window is one call.

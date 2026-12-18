@@ -44,21 +44,19 @@
 //!
 //! Soroban meters execution: an entrypoint that grows past a resource limit
 //! simply stops working on-chain while passing every test in the local host.
-//! The scanning views (`get_active_contracts`, `get_contracts_by_category`,
-//! `get_contracts_by_tag`) are the obvious candidates because their cost grows
-//! with the size of the registry index.
+//! The scanning views (`get_active_contracts`,
+//! `get_active_contracts_by_category`) are the obvious candidates because their
+//! cost grows with the size of the registry index.
 //!
-//! `registry/tests/bench.rs` uses the test host's budget instrumentation to
-//! record CPU instructions and memory per entrypoint and asserts a ceiling for
-//! the scanning views. The numbers below are the ceilings asserted in CI; a
-//! significant regression fails the build.
+//! `registry/tests/bench.rs` invokes the built wasm and reads the test host's
+//! budget after each call, with 50 registrations stored and a page size of 50.
+//! A call that exceeds its ceiling fails the build.
 //!
 //! | Entrypoint | Metric | Ceiling |
 //! |------------|--------|---------|
 //! | `register_contract` | CPU instructions | 5_000_000 |
 //! | `get_active_contracts` | CPU instructions | 20_000_000 |
-//! | `get_contracts_by_category` | CPU instructions | 20_000_000 |
-//! | `get_contracts_by_tag` | CPU instructions | 20_000_000 |
+//! | `get_active_contracts_by_category` | CPU instructions | 20_000_000 |
 //! | `get_active_contracts` | Memory bytes | 1_000_000 |
 //!
 //! When a ceiling is intentionally raised, update this table in the same
@@ -179,7 +177,7 @@ const PERSISTENT_TTL_BUMP: u32 = 518_400;
 /// | 3 | `AlreadyRegistered` | A `Contract` entry already exists for this `contract_id`. | Use `update_metadata` / `set_categories` to change the existing entry, or `deregister` it first if you intend to re-register. |
 /// | 4 | `ContractNotFound` | No `Contract` entry exists for the given `contract_id`. | Check `is_registered` before calling; register the contract first with `register_contract`. |
 /// | 5 | `InvalidMetadata` | The supplied metadata failed validation (e.g. empty batch, batch larger than 100 entries). | Pass a non-empty batch of at most 100 entries and ensure each entry has a name and description. |
-/// | 6 | `NotOwner` | The caller is not the `owner` recorded on the registration. | Call from the recorded owner's address, or have the current owner call `transfer_ownership` first. |
+/// | 6 | `NotOwner` | The caller is not the `owner` recorded on the registration. | Call from the recorded owner's address, or move ownership first with `propose_ownership_transfer` and `accept_ownership`. |
 /// | 7 | `NotInitialized` | The registry has no admin set because `initialize` was never called. | Deploy with the `__constructor` bootstrap admin, or call `initialize` once with a non-empty admin set. |
 /// | 8 | `ProposalNotFound` | No proposal exists for the given `proposal_id`. | Read `get_proposal` for a valid ID; IDs are assigned sequentially starting at 0. |
 /// | 9 | `ThresholdNotMet` | The proposal has not collected enough approvals, or has not yet become ready. | Have additional admins call `approve_proposal` until `approvals.len()` reaches `get_threshold`. |
@@ -203,8 +201,8 @@ const PERSISTENT_TTL_BUMP: u32 = 518_400;
 /// | 27 | `InvalidAttestation` | Attestation label is empty, too long, or maximum reached. | Pass a non-empty label of at most 64 bytes. |
 /// | 28 | `AttestationNotFound` | Caller has no attestation to revoke on this registration. | Only revoke attestations you created. |
 /// | 29 | `OverlappingAddress` | Token or treasury address overlaps with a registered contract. | Use distinct addresses for staking config. |
-/// | 30 | `NoPendingTransfer` | No ownership transfer is currently pending for this contract. | Propose a transfer first with `propose_ownership_transfer`. |
 /// | 47 | `ReentrantCall` | A reentrant call entered a guarded external-call entrypoint while another external call was already in progress. | Do not reenter the registry from an external token callback; wait for the outer call to complete. |
+/// | 48 | `NoPendingTransfer` | No ownership transfer is pending for this registration. | Propose one first with `propose_ownership_transfer`. |
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
 #[repr(u32)]
@@ -315,6 +313,8 @@ pub enum RegistryError {
     /// A reentrant call entered a guarded external-call entrypoint while
     /// another external call was already in progress.
     ReentrantCall = 47,
+    /// No two-step ownership transfer is pending for this registration.
+    NoPendingTransfer = 48,
 }
 
 // ─── Storage shapes ────────────────────────────────────────────────────────
@@ -739,49 +739,74 @@ pub const ALLOWLISTED_TTL_EXTEND_TO: u32 = 3_110_400;
 ///
 /// ## Storage keys, storage types and lifetimes
 ///
-/// Every key the contract writes is listed below with the storage it lives in
-/// and how long it is expected to survive. This matters operationally because
-/// Soroban archives instance and persistent entries independently: an entry
-/// whose TTL lapses becomes unloadable, and any index that still names it
-/// becomes stale (see `prune_category` / `prune_all_contracts`).
+/// Every variant is listed below, in declaration order, with the storage it
+/// lives in and what keeps it alive. This matters operationally because Soroban
+/// archives instance and persistent entries independently: an archived entry has
+/// to be restored before it can be read again.
 ///
-/// | Key | Storage | Holds | Lifetime / TTL behaviour |
-/// |-----|---------|-------|--------------------------|
-/// | `Admins` | instance | `Vec<Address>` — current admin set | Lives as long as the contract instance; refreshed by `initialize` / admin-set proposals. |
-/// | `Threshold` | instance | `u32` — approvals required to pass | Same as the instance; changed only by `ChangeThreshold` proposals. |
-/// | `ProposalCount` | instance | `u32` — monotonic proposal counter | Never expires while the instance lives; never decremented. |
-/// | `ProposalData(u32)` | persistent | `Proposal` — full proposal record | Persistent; survives until its TTL lapses. Never deleted, so executed proposals remain readable. |
-/// | `ContractCount` | instance | `u32` — live registrations | Instance lifetime; decremented on `deregister`. |
-/// | `TotalRegistered` | instance | `u32` — lifetime registrations | Instance lifetime; never decremented. Missing on pre-existing deployments — `get_total_registered` falls back to `ContractCount`. |
-/// | `Contract(Address)` | persistent | `ContractEntry` — registration metadata | Persistent; the authoritative entry. Removed by `deregister`; may be archived by TTL, which is what the prune entrypoints clean up after. |
-/// | `OwnerContracts(Address)` | persistent | `Vec<Address>` — per-owner index | Persistent index; grows with registrations. Must stay consistent with `Contract` entries — eager cleanup on `deregister`, pruned via `prune_all_contracts` for archival. |
-/// | `AllContracts` | instance | `Vec<Address>` — global insertion-ordered index | Instance lifetime; a single bounded entry. Must stay consistent with `Contract` entries — eager cleanup on `deregister`, `prune_all_contracts` for archival. |
-/// | `StakeToken` | instance | `Address` — SEP-41 stake token | Instance lifetime; set once via `ConfigureStaking`. |
-/// | `Treasury` | instance | `Address` — slash destination | Instance lifetime; set once via `ConfigureStaking`. |
-/// | `Stake(Address)` | persistent | `i128` — staked balance | Persistent; zeroed by `withdraw_stake`, removed by `deregister`. TTL is extended on every write (`stake`, `withdraw_stake`, slash) and every read through `stake_of` (`get_stake`, `get_reputation`) — see [`STAKE_TTL_THRESHOLD`] / [`STAKE_TTL_EXTEND_TO`]. |
-/// | `Verified(Address)` | persistent | `bool` — governance-attested status | Persistent; removed by `deregister`. |
-/// | `Slashes(Address)` | persistent | `Vec<SlashRecord>` — slash history | Persistent and deliberately kept after `deregister` so penalties stay auditable. |
-/// | `WithdrawLockedUntil(Address)` | persistent | `u32` — post-slash lock ledger | Persistent; removed by `deregister`. |
-/// | `MinimumStake` | instance | `i128` — minimum stake threshold | Instance lifetime; zero disables it. |
-/// | `Categories(Address)` | persistent | `Vec<Category>` — declared categories | Persistent; removed by `deregister`. TTL is extended on every write (`register_contract`, `set_categories`, via `index_categories`) and every read through `categories_of` (`get_categories`, `deregister`, `set_categories`) — see [`CATEGORIES_TTL_THRESHOLD`] / [`CATEGORIES_TTL_EXTEND_TO`]. |
-/// | `ByCategory(Category)` | persistent | `Vec<Address>` — per-category index | Persistent index; grows with registrations. Must stay consistent with `Contract` entries — eager cleanup on `deregister` / `set_categories`, `prune_category` for archival. |
-/// | `AllowlistEnabled` | instance | `bool` — permissioned registration flag | Instance lifetime; toggled by `SetAllowlistEnabled` proposals. |
-/// | `Allowlisted(Address)` | persistent | `bool` — allowlist membership | Persistent; set by `SetAllowlisted` proposals. TTL is extended on that write and on every membership check (`register_contract`, `register_contracts`) — see [`ALLOWLISTED_TTL_THRESHOLD`] / [`ALLOWLISTED_TTL_EXTEND_TO`]. |
-/// | `RegistrationRateLimit` | instance | `u32` — per-owner limit | Instance lifetime; zero disables limiting. |
-/// | `RegistrationRateWindow` | instance | `u32` — window size in ledgers | Instance lifetime. |
-/// | `RegistrationWindow(Address)` | persistent | `RegistrationWindow` — current window counter | Persistent; rolls over as windows elapse. TTL is extended on every successful write in `consume_registration_rate` to `max(REGISTRATION_WINDOW_TTL_EXTEND_TO, window)` (capped at the network max), well beyond the window itself, so the counter is never archived mid-window or immediately after it. The only read is in that same function, and every non-failing path writes and extends; a rate-limited rejection reverts and the window it rejects on is still inside the TTL set by the write that opened it. |
-/// | `RegistrationFee` | instance | `i128` — fee in the stake token | Instance lifetime; zero disables it. |
-/// | `Tags(Address)` | persistent | `Vec<String>` — owner-set tags | Persistent; TTL renewed on reads and writes; removed by `deregister`. |
-/// | `Attestations(Address)` | persistent | `Vec<Attestation>` — third-party attestations | Persistent; removed by `deregister` since opinions about a gone registration have nothing to refer to. |
-/// | `TotalStaked` | instance | `i128` — total staked across registrations | Instance lifetime; adjusted on `stake` / `withdraw_stake` / `deregister`. |
-/// | `VerifiedCount` | instance | `u32` — count of verified registrations | Instance lifetime; adjusted on `SetVerified` / `deregister`. |
-/// | `Admin` | instance | `Address` — legacy single-admin key | Instance lifetime; written by `__constructor` / `initialize` and read by `upgrade` and `get_admin` for v1/v2 upgrade compatibility. |
-/// | `ReentrancyLock` | temporary | `bool` — active external-call lock | Transient; written on entry to every token-calling entrypoint (`execute_proposal`, `register_contract`, `register_contracts`, `stake`, `withdraw_stake`) and removed on drop (or rolled back on trap/error). Complements, does not replace, CEI ordering. |
+/// TTL terms used in the table:
+/// - **instance**: shares the contract instance's TTL. No entrypoint extends it,
+///   so keeping the instance alive is an operator task.
+/// - **max**: `extend_persistent_ttl`, which raises a TTL below half the network
+///   maximum back to the maximum.
+/// - **30d/180d**: below 518,400 ledgers, extended to 3,110,400.
+/// - **none**: the contract never extends it.
 ///
-/// Indexes that must stay consistent with their entries: `OwnerContracts`,
-/// `AllContracts`, and `ByCategory`. Each names `Contract` entries, so a
-/// removed or archived entry leaves a dead reference behind until the eager
-/// cleanup paths or the prune entrypoints run.
+/// | Key | Storage | Holds | TTL and removal |
+/// |-----|---------|-------|-----------------|
+/// | `Admins` | instance | `Vec<Address>`, the admin set | instance |
+/// | `Threshold` | instance | `u32`, approval weight needed to pass | instance |
+/// | `AdminWeight(Address)` | instance | `u32`, voting weight (absent means 1) | instance; removed with the admin |
+/// | `ProposalCount` | instance | `u32`, next proposal ID | instance |
+/// | `ProposalData(u32)` | instance | `Proposal` | instance; never removed |
+/// | `Paused` | instance | `bool`, pause flag | instance |
+/// | `ProposalDeposit` | instance | `i128`, deposit per proposal | instance |
+/// | `ProposalDepositPaid(u32)` | instance | `ProposalDepositRecord` | instance; removed on refund or forfeit |
+/// | `ContractCount` | instance | `u32`, live registrations | instance; lowered by `deregister` |
+/// | `ActiveCount` | instance | `u32`, active registrations | instance; lowered by the owner's `deactivate`, not by a governance `Deactivate` |
+/// | `TotalRegistered` | instance | `u32`, lifetime registrations | instance; never lowered |
+/// | `Contract(Address)` | persistent | `ContractEntry` | max on registration and `is_registered`; removed by `deregister` |
+/// | `OwnerContracts(Address)` | persistent | `Vec<Address>`, one owner's registrations | none |
+/// | `ContractTimestamp(Address)` | persistent | `u64`, registration Unix time | max on registration and some profile reads; kept after `deregister` |
+/// | `AllContracts` | instance | legacy `Vec<Address>` global index | removed once migrated to `AllContractsPage` |
+/// | `AllContractsLength` | persistent | `u32`, length of the global index | none |
+/// | `AllContractsPage(u32)` | persistent | `Vec<Address>`, up to `ALL_CONTRACTS_PAGE_SIZE` entries of the global index | none; surplus pages removed when the index shrinks |
+/// | `Expiry(Address)` | persistent | `u32`, ledger the registration expires at | max on registration, not on `renew`; kept after `deregister` |
+/// | `StakeToken` | instance | `Address`, SEP-41 stake token | instance; set by `ConfigureStaking` |
+/// | `Treasury` | instance | `Address`, slash and fee destination | instance; set by `ConfigureStaking` |
+/// | `PreviousStakeToken` | unused | declared, never read or written | |
+/// | `PreviousTreasury` | unused | declared, never read or written | |
+/// | `Stake(Address)` | persistent | `i128`, total stake on a registration | 30d/180d on writes and most reads; removed by `deregister` |
+/// | `StakeOf(Address, Address)` | persistent | `i128`, one staker's stake | max on writes and reads; zeroed by `withdraw_stake` |
+/// | `Verified(Address)` | persistent | `bool`, governance verification | 30d/180d on some reads, not on write; removed by `deregister` |
+/// | `Slashes(Address)` | persistent | `Vec<SlashRecord>` | 30d/180d on `respond_to_slash`, not on slash; kept after `deregister` |
+/// | `WithdrawLockedUntil(Address)` | persistent | `u32`, post-slash lock ledger | max on writes and reads; removed by `deregister` |
+/// | `MinimumStake` | instance | `i128`, zero disables | instance |
+/// | `CategoryCount(Category)` | instance | `u32`, active registrations in a category | instance |
+/// | `Categories(Address)` | persistent | `Vec<Category>` | 30d/180d on writes and reads; removed by `deregister` |
+/// | `ByCategory(Category)` | persistent | `Vec<Address>`, one category's index | 30d/180d on writes |
+/// | `AllowlistEnabled` | instance | `bool` | instance |
+/// | `Allowlisted(Address)` | persistent | `bool`, allowlist membership | 30d/180d on writes and reads |
+/// | `RegistrationRateLimit` | instance | `u32`, zero disables | instance |
+/// | `RegistrationRateWindow` | instance | `u32`, window size in ledgers | instance |
+/// | `RegistrationWindow(Address)` | persistent | `RegistrationWindow`, current window counter | extended on write to the longer of the window and 3,110,400 ledgers |
+/// | `RegistrationFee` | instance | `i128`, zero disables | instance |
+/// | `Tags(Address)` | persistent | `Vec<String>` | 30d/180d on writes and reads; removed by `deregister` |
+/// | `SupersededBy(Address)` | persistent | `Address`, replacement registration | none; removed by `deregister` |
+/// | `Attestations(Address)` | persistent | `Vec<Attestation>` | none; removed by `deregister` |
+/// | `PendingOwner(Address)` | persistent | `Address`, offered new owner | max on propose; removed on accept, cancel, admin transfer or `deregister` |
+/// | `TotalStaked` | instance | `i128`, stake across all registrations | instance |
+/// | `Stakers(Address)` | persistent | `Vec<Address>`, who staked on a registration | none; removed when the stake reaches zero |
+/// | `VerifiedCount` | instance | `u32`, verified registrations | instance |
+/// | `StakedCount` | instance | `u32`, staked registrations | instance |
+/// | `MetadataUri(Address)` | persistent | `String`, off-chain metadata URI | none; removed by clearing the URI, kept after `deregister` |
+/// | `MigrationCursor` | unused | declared, never read or written | |
+/// | `ReentrancyLock` | temporary | `bool`, external call in progress | set and removed within one invocation |
+/// | `Admin` | instance | `Address`, legacy single admin | instance; written by `__constructor`, read by `get_admin` and `transfer_ownership` |
+///
+/// The indexes (`OwnerContracts`, `AllContractsPage`, `ByCategory`) name
+/// `Contract` entries, so a removed or archived entry leaves a dead reference
+/// behind until `deregister` or a prune entrypoint cleans it up.
 #[contracttype]
 pub enum DataKey {
     // ── Governance ──────────────────────────────────────────────────────────
@@ -3829,9 +3854,83 @@ impl LuminaRegistry {
         Ok(())
     }
 
-    /// Hand a registration over to a new owner.
-    /// Only the current owner can call this (admin override removed — ownership
-    /// transfer should be driven by the owner themselves).
+    /// Offer a registration to `new_owner`. Nothing changes until they call
+    /// `accept_ownership`, so a mistyped address can be cancelled or replaced.
+    pub fn propose_ownership_transfer(
+        env: Env,
+        owner: Address,
+        contract_id: Address,
+        new_owner: Address,
+    ) -> Result<(), RegistryError> {
+        access_control::require_auth(&owner);
+
+        let entry = Self::get_contract(env.clone(), contract_id.clone())?;
+        access_control::assert_owner(&owner, &entry.owner)?;
+
+        let key = DataKey::PendingOwner(contract_id.clone());
+        env.storage().persistent().set(&key, &new_owner);
+        Self::extend_persistent_ttl(&env, &key);
+
+        env.events().publish(
+            (Symbol::new(&env, "ownership_transfer_proposed"),),
+            (contract_id, owner, new_owner),
+        );
+
+        Ok(())
+    }
+
+    /// Take ownership of a registration offered to the caller.
+    pub fn accept_ownership(
+        env: Env,
+        new_owner: Address,
+        contract_id: Address,
+    ) -> Result<(), RegistryError> {
+        access_control::require_auth(&new_owner);
+
+        let entry = Self::get_contract(env.clone(), contract_id.clone())?;
+        let pending = Self::get_pending_owner(env.clone(), contract_id)
+            .ok_or(RegistryError::NoPendingTransfer)?;
+        access_control::assert_owner_with_error(&new_owner, &pending, RegistryError::Unauthorized)?;
+
+        Self::move_ownership(&env, entry, new_owner);
+
+        Ok(())
+    }
+
+    /// Withdraw a pending transfer. Only the current owner can call this.
+    pub fn cancel_ownership_transfer(
+        env: Env,
+        owner: Address,
+        contract_id: Address,
+    ) -> Result<(), RegistryError> {
+        access_control::require_auth(&owner);
+
+        let entry = Self::get_contract(env.clone(), contract_id.clone())?;
+        access_control::assert_owner(&owner, &entry.owner)?;
+
+        let key = DataKey::PendingOwner(contract_id.clone());
+        if !env.storage().persistent().has(&key) {
+            return Err(RegistryError::NoPendingTransfer);
+        }
+        env.storage().persistent().remove(&key);
+
+        env.events().publish(
+            (Symbol::new(&env, "ownership_transfer_canceled"),),
+            (contract_id, owner),
+        );
+
+        Ok(())
+    }
+
+    /// The address a registration is currently offered to, if any.
+    pub fn get_pending_owner(env: Env, contract_id: Address) -> Option<Address> {
+        env.storage()
+            .persistent()
+            .get(&DataKey::PendingOwner(contract_id))
+    }
+
+    /// Admin-only, one-step reassignment for recovering a registration whose
+    /// owner key is lost. Owners use `propose_ownership_transfer`.
     pub fn transfer_ownership(
         env: Env,
         caller: Address,
@@ -3840,39 +3939,10 @@ impl LuminaRegistry {
     ) -> Result<(), RegistryError> {
         access_control::require_auth(&caller);
 
-        let mut entry: ContractEntry = env
-            .storage()
-            .persistent()
-            .get(&DataKey::Contract(contract_id.clone()))
-            .ok_or(RegistryError::ContractNotFound)?;
+        let entry = Self::get_contract(env.clone(), contract_id)?;
+        access_control::assert_transfer_admin(&env, &caller)?;
 
-        // Require caller to be the owner OR a member of the admin set.
-        access_control::assert_owner_or_admin(&env, &caller, &entry.owner)?;
-
-        let previous_owner = entry.owner.clone();
-        if previous_owner == new_owner {
-            return Ok(());
-        }
-
-        let mut previous_owned = Self::owner_index(&env, &previous_owner);
-        if let Some(i) = previous_owned.first_index_of(&contract_id) {
-            previous_owned.remove(i);
-            Self::set_owner_index(&env, &previous_owner, &previous_owned);
-        }
-
-        let mut new_owned = Self::owner_index(&env, &new_owner);
-        new_owned.push_back(contract_id.clone());
-        Self::set_owner_index(&env, &new_owner, &new_owned);
-
-        entry.owner = new_owner.clone();
-        env.storage()
-            .persistent()
-            .set(&DataKey::Contract(contract_id.clone()), &entry);
-
-        env.events().publish(
-            (Symbol::new(&env, "ownership_transferred"),),
-            (contract_id, previous_owner, new_owner),
-        );
+        Self::move_ownership(&env, entry, new_owner);
 
         Ok(())
     }
@@ -3881,6 +3951,40 @@ impl LuminaRegistry {
 // ─── Internal helpers ──────────────────────────────────────────────────────
 
 impl LuminaRegistry {
+    /// Reassign `entry` to `new_owner`, keeping both owner indexes in step.
+    /// Any pending proposal is dropped: it was made by the previous owner.
+    fn move_ownership(env: &Env, mut entry: ContractEntry, new_owner: Address) {
+        let contract_id = entry.contract_id.clone();
+        env.storage()
+            .persistent()
+            .remove(&DataKey::PendingOwner(contract_id.clone()));
+
+        let previous_owner = entry.owner.clone();
+        if previous_owner == new_owner {
+            return;
+        }
+
+        let mut previous_owned = Self::owner_index(env, &previous_owner);
+        if let Some(i) = previous_owned.first_index_of(&contract_id) {
+            previous_owned.remove(i);
+            Self::set_owner_index(env, &previous_owner, &previous_owned);
+        }
+
+        let mut new_owned = Self::owner_index(env, &new_owner);
+        new_owned.push_back(contract_id.clone());
+        Self::set_owner_index(env, &new_owner, &new_owned);
+
+        entry.owner = new_owner.clone();
+        env.storage()
+            .persistent()
+            .set(&DataKey::Contract(contract_id.clone()), &entry);
+
+        env.events().publish(
+            (Symbol::new(env, "ownership_transferred"),),
+            (contract_id, previous_owner, new_owner),
+        );
+    }
+
     fn verified_of(env: &Env, contract_id: &Address) -> bool {
         let key = DataKey::Verified(contract_id.clone());
         let value = env.storage().persistent().get::<DataKey, bool>(&key);
@@ -6118,7 +6222,7 @@ mod test {
         let kept = register_for(&env, &client, &owner);
         let new_owner = Address::generate(&env);
 
-        client.transfer_ownership(&owner, &target, &new_owner);
+        transfer_by_owner(&client, &owner, &target, &new_owner);
 
         let old_entries = client.get_contracts_by_owner(&owner, &0, &10);
         assert_eq!(old_entries.len(), 1);
@@ -6156,11 +6260,134 @@ mod test {
         assert_eq!(client.get_contract(&target).owner, owner);
     }
 
+    fn transfer_by_owner(
+        client: &LuminaRegistryClient,
+        owner: &Address,
+        contract_id: &Address,
+        new_owner: &Address,
+    ) {
+        client.propose_ownership_transfer(owner, contract_id, new_owner);
+        client.accept_ownership(new_owner, contract_id);
+    }
+
     #[test]
-    fn transfer_ownership_to_current_owner_is_noop() {
+    fn proposed_transfer_changes_nothing_until_accepted() {
         let (env, client, _admin) = setup();
         let (owner, target) = register_sample(&env, &client);
-        client.transfer_ownership(&owner, &target, &owner);
+        let new_owner = Address::generate(&env);
+
+        client.propose_ownership_transfer(&owner, &target, &new_owner);
+        assert_eq!(client.get_pending_owner(&target), Some(new_owner.clone()));
+        assert_eq!(client.get_contract(&target).owner, owner);
+
+        client.accept_ownership(&new_owner, &target);
+        assert_eq!(client.get_contract(&target).owner, new_owner);
+        assert_eq!(client.get_pending_owner(&target), None);
+    }
+
+    #[test]
+    fn a_mistyped_transfer_can_be_cancelled_before_acceptance() {
+        let (env, client, _admin) = setup();
+        let (owner, target) = register_sample(&env, &client);
+        let typo = Address::generate(&env);
+
+        client.propose_ownership_transfer(&owner, &target, &typo);
+        client.cancel_ownership_transfer(&owner, &target);
+
+        assert_eq!(client.get_pending_owner(&target), None);
+        assert_eq!(
+            client.try_accept_ownership(&typo, &target),
+            Err(Ok(RegistryError::NoPendingTransfer))
+        );
+        assert_eq!(client.get_contract(&target).owner, owner);
+        assert_eq!(
+            client.try_cancel_ownership_transfer(&owner, &target),
+            Err(Ok(RegistryError::NoPendingTransfer))
+        );
+    }
+
+    #[test]
+    fn only_the_pending_owner_can_accept() {
+        let (env, client, _admin) = setup();
+        let (owner, target) = register_sample(&env, &client);
+        let new_owner = Address::generate(&env);
+        let wrong = Address::generate(&env);
+
+        client.propose_ownership_transfer(&owner, &target, &new_owner);
+
+        assert_eq!(
+            client.try_accept_ownership(&wrong, &target),
+            Err(Ok(RegistryError::Unauthorized))
+        );
+        assert_eq!(client.get_contract(&target).owner, owner);
+        assert_eq!(client.get_pending_owner(&target), Some(new_owner));
+    }
+
+    #[test]
+    fn only_the_owner_can_propose_or_cancel() {
+        let (env, client, _admin) = setup();
+        let (owner, target) = register_sample(&env, &client);
+        let stranger = Address::generate(&env);
+
+        assert_eq!(
+            client.try_propose_ownership_transfer(&stranger, &target, &stranger),
+            Err(Ok(RegistryError::NotOwner))
+        );
+        client.propose_ownership_transfer(&owner, &target, &stranger);
+        assert_eq!(
+            client.try_cancel_ownership_transfer(&stranger, &target),
+            Err(Ok(RegistryError::NotOwner))
+        );
+    }
+
+    #[test]
+    fn owner_cannot_transfer_in_one_step() {
+        let (env, client, _admin) = setup();
+        let (owner, target) = register_sample(&env, &client);
+        let new_owner = Address::generate(&env);
+
+        assert_eq!(
+            client.try_transfer_ownership(&owner, &target, &new_owner),
+            Err(Ok(RegistryError::Unauthorized))
+        );
+        assert_eq!(client.get_contract(&target).owner, owner);
+    }
+
+    #[test]
+    fn admin_transfer_drops_the_pending_proposal() {
+        let (env, client, admin) = setup();
+        let (owner, target) = register_sample(&env, &client);
+        let proposed = Address::generate(&env);
+        let recovered = Address::generate(&env);
+
+        client.propose_ownership_transfer(&owner, &target, &proposed);
+        client.transfer_ownership(&admin, &target, &recovered);
+
+        assert_eq!(client.get_pending_owner(&target), None);
+        assert_eq!(
+            client.try_accept_ownership(&proposed, &target),
+            Err(Ok(RegistryError::NoPendingTransfer))
+        );
+        assert_eq!(client.get_contract(&target).owner, recovered);
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Auth, InvalidAction)")]
+    fn accept_ownership_without_new_owner_signature_panics() {
+        let (env, client, _admin) = setup();
+        let (owner, target) = register_sample(&env, &client);
+        let new_owner = Address::generate(&env);
+        client.propose_ownership_transfer(&owner, &target, &new_owner);
+
+        env.set_auths(&[]);
+        client.accept_ownership(&new_owner, &target);
+    }
+
+    #[test]
+    fn transfer_ownership_to_current_owner_is_noop() {
+        let (env, client, admin) = setup();
+        let (owner, target) = register_sample(&env, &client);
+        client.transfer_ownership(&admin, &target, &owner);
         let entries = client.get_contracts_by_owner(&owner, &0, &10);
         assert_eq!(entries.len(), 1);
     }
@@ -6392,7 +6619,7 @@ mod test {
         let (owner, target) = register_sample(&env, &client);
         let new_owner = Address::generate(&env);
 
-        client.transfer_ownership(&owner, &target, &new_owner);
+        transfer_by_owner(&client, &owner, &target, &new_owner);
 
         // Admin deactivation goes through governance.
         let pid = client.propose_deactivate(&a1, &target);
@@ -6405,27 +6632,27 @@ mod test {
     }
 
     #[test]
-    fn transfer_ownership_succeeds_with_real_owner_signature() {
-        let (env, client, _admin) = setup();
+    fn transfer_ownership_succeeds_with_real_admin_signature() {
+        let (env, client, admin) = setup();
         let (owner, target) = register_sample(&env, &client);
         let new_owner = Address::generate(&env);
 
         env.mock_auths(&[MockAuth {
-            address: &owner,
+            address: &admin,
             invoke: &MockAuthInvoke {
                 contract: &client.address,
                 fn_name: "transfer_ownership",
-                args: (owner.clone(), target.clone(), new_owner.clone()).into_val(&env),
+                args: (admin.clone(), target.clone(), new_owner.clone()).into_val(&env),
                 sub_invokes: &[],
             },
         }]);
-        client.transfer_ownership(&owner, &target, &new_owner);
+        client.transfer_ownership(&admin, &target, &new_owner);
         assert_single_auth(
             &env,
-            &owner,
+            &admin,
             &client.address,
             "transfer_ownership",
-            (owner.clone(), target.clone(), new_owner.clone()).into_val(&env),
+            (admin.clone(), target.clone(), new_owner.clone()).into_val(&env),
             std::vec![],
         );
         assert_eq!(client.get_contract(&target).owner, new_owner);
@@ -6434,8 +6661,8 @@ mod test {
     #[test]
     #[should_panic(expected = "Error(Auth, InvalidAction)")]
     fn transfer_ownership_without_caller_signature_panics() {
-        let (env, client, _admin) = setup();
-        let (owner, target) = register_sample(&env, &client);
+        let (env, client, admin) = setup();
+        let (_owner, target) = register_sample(&env, &client);
         let new_owner = Address::generate(&env);
 
         env.mock_auths(&[MockAuth {
@@ -6443,11 +6670,11 @@ mod test {
             invoke: &MockAuthInvoke {
                 contract: &client.address,
                 fn_name: "transfer_ownership",
-                args: (owner.clone(), target.clone(), new_owner.clone()).into_val(&env),
+                args: (admin.clone(), target.clone(), new_owner.clone()).into_val(&env),
                 sub_invokes: &[],
             },
         }]);
-        client.transfer_ownership(&owner, &target, &new_owner);
+        client.transfer_ownership(&admin, &target, &new_owner);
     }
 
     #[test]
@@ -8039,7 +8266,7 @@ mod test {
         let target = register_in(&env, &client, &owner, &[Category::DeFi]);
         let new_owner = Address::generate(&env);
 
-        client.transfer_ownership(&owner, &target, &new_owner);
+        transfer_by_owner(&client, &owner, &target, &new_owner);
 
         // The old owner has lost the right to refile it; the new one has it.
         assert_eq!(
@@ -8065,7 +8292,7 @@ mod test {
         let pid = client.propose_set_verified(&admin, &target, &true);
         pass_proposal(&env, &client, &admin, pid);
 
-        client.transfer_ownership(&owner, &target, &new_owner);
+        transfer_by_owner(&client, &owner, &target, &new_owner);
 
         let profile = client.get_contract_profile(&target);
         assert_eq!(profile.entry.owner, new_owner);

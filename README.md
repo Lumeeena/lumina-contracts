@@ -160,13 +160,54 @@ Registrations are also manageable after the fact:
 | `get_contracts_by_owner(owner, offset, limit)` | anyone — deprecated offset form, includes the owner's deactivated entries |
 | `update_metadata(owner, contract_id, name, description)` | the registered owner only |
 | `set_manager(owner, contract_id, manager)` | the registered owner only — grants the manager a subset of rights |
-| `transfer_ownership(caller, contract_id, new_owner)` | the current owner or the admin |
+| `propose_ownership_transfer(owner, contract_id, new_owner)` | the registered owner only — nothing changes until accepted |
+| `accept_ownership(new_owner, contract_id)` | the pending owner only |
+| `cancel_ownership_transfer(owner, contract_id)` | the registered owner only |
+| `get_pending_owner(contract_id)` | anyone |
+| `transfer_ownership(caller, contract_id, new_owner)` | the admin only — one-step recovery for a lost owner key |
 | `deactivate(caller, contract_id)` | the current owner or the admin |
 | `deregister(owner, contract_id)` | the registered owner only — entry must be deactivated and fully unstaked |
+| `renew(owner, contract_id)` | the registered owner only — see [Registration expiry and renewal](#registration-expiry-and-renewal) |
 | `stake(staker, contract_id, amount)` | anyone — a third party may stake on a registration's behalf |
 | `withdraw_stake(staker, contract_id, amount)` | the staker only — each staker withdraws only their own stake |
 | `get_stake(contract_id)` | anyone — total staked across all stakers |
 | `get_stake_of(contract_id, staker)` | anyone — the amount a single staker has on a registration |
+
+### Registration expiry and renewal
+
+Every registration has an expiry ledger, set to 5,256,000 ledgers
+(`EXPIRY_LEDGERS`, about one year at 6 s per ledger) after registration.
+
+The owner extends it with `renew`:
+
+```bash
+stellar contract invoke \
+  --id <registry-C...> --source <owner-identity> --network testnet \
+  -- renew --owner <owner-G...> --contract_id <target-contract-C...>
+```
+
+- Each call adds 5,256,000 ledgers to the current expiry, so renewing early
+  loses nothing. After expiry, the new period starts at the current ledger.
+- Deactivated registrations can be renewed too. Renewal does not reactivate
+  them.
+
+**What consumers see.** Expiry is recorded but not currently enforced. An
+expired registration looks the same as a current one: `active` is unchanged, it
+is still returned by the listing views, and no view returns the expiry ledger.
+To track it, follow the events:
+
+| Event topic | Data | When |
+| --- | --- | --- |
+| `contract_renewed` | `(contract_id, owner, new_expiry)` | every successful `renew` |
+| `contract_expired` | `(contract_id, owner, previous_expiry)` | by `renew` only, just before `contract_renewed`, when the registration had already expired |
+
+Nothing is emitted at the moment a registration expires. Registration does not
+publish the expiry either: until the first `renew`, take it as
+`registered_at + 5,256,000`.
+
+Expiry is separate from Soroban
+[state archival](https://developers.stellar.org/docs/learn/encyclopedia/storage/state-archival):
+`renew` does not extend the TTL of any storage entry.
 
 ### Staking
 

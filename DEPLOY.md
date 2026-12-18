@@ -203,18 +203,44 @@ stellar contract invoke \
   --description "An updated description"
 ```
 
-Hand the registration to a new key — callable by the current owner or the
-admin:
+Hand the registration to a new key in two steps, so a mistyped address cannot
+take it. The current owner proposes, then the new key accepts:
 
 ```bash
 stellar contract invoke \
   --id lumina-registry \
   --source lumina-deployer \
   --network testnet \
-  -- transfer_ownership \
-  --caller <current-owner-G...> \
+  -- propose_ownership_transfer \
+  --owner <current-owner-G...> \
   --contract_id <target-contract-C...> \
   --new_owner <new-owner-G...>
+
+stellar contract invoke \
+  --id lumina-registry \
+  --source <new-owner-identity> \
+  --network testnet \
+  -- accept_ownership \
+  --new_owner <new-owner-G...> \
+  --contract_id <target-contract-C...>
+```
+
+Until it is accepted, the owner can withdraw the offer with
+`cancel_ownership_transfer --owner <G...> --contract_id <C...>`. If the owner key
+is lost, an admin can reassign the registration with
+`transfer_ownership --caller <admin-G...> --contract_id <C...> --new_owner <G...>`.
+
+Renew the registration before it expires, about a year after registering (see
+[Registration expiry and renewal](./README.md#registration-expiry-and-renewal)):
+
+```bash
+stellar contract invoke \
+  --id lumina-registry \
+  --source lumina-deployer \
+  --network testnet \
+  -- renew \
+  --owner <owner-address-G...> \
+  --contract_id <target-contract-C...>
 ```
 
 ## Staking, verification and slashing

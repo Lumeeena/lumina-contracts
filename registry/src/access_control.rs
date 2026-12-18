@@ -32,17 +32,9 @@ pub(crate) fn assert_owner_with_error(
     }
 }
 
-/// Enforce the owner-or-admin rule used by ownership transfer. The legacy
+/// Enforce the admin-only rule used by one-step ownership transfer. The legacy
 /// single-admin slot remains a compatibility authorization for this path only.
-pub(crate) fn assert_owner_or_admin(
-    env: &Env,
-    caller: &Address,
-    owner: &Address,
-) -> Result<(), RegistryError> {
-    if caller == owner {
-        return Ok(());
-    }
-
+pub(crate) fn assert_transfer_admin(env: &Env, caller: &Address) -> Result<(), RegistryError> {
     let admins = admin_index(env);
     let is_admin = admins.contains(caller);
     let is_legacy_admin = env
