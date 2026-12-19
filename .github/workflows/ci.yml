@@ -14,8 +14,10 @@ jobs:
       contents: read
       pull-requests: read
     env:
-      # Only these authors may change CI config or the ignore file.
-      TRUSTED_AUTHORS: DeborahOlaboye
+      # Only these authors may change CI config or the ignore file: the
+      # maintainers, plus the repository owner, whose direct pushes also
+      # carry CI changes.
+      TRUSTED_AUTHORS: DeborahOlaboye EbukaMoses
     steps:
       - uses: actions/checkout@v4
       # This is a Rust workspace: it has no editor config, build output, web
@@ -123,7 +125,7 @@ jobs:
         with:
           targets: wasm32v1-none
       - name: Build wasm
-        run: cargo build --release --target wasm32v1-none -p lumina_registry
+        run: cargo build --release --target wasm32v1-none -p lumina-registry
       - name: Check wasm size budget
         run: |
           wasm=target/wasm32v1-none/release/lumina_registry.wasm
@@ -191,6 +193,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: rustsec/audit-check@v1.4.1
+      # v1.4.1 installs cargo-audit by compiling it from source with the
+      # runner's default toolchain, which exits 101 during the install. v2
+      # fetches the prebuilt binary instead, so the job's failure surface is
+      # the audit itself, not the install.
+      - uses: rustsec/audit-check@v2
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
