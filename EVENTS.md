@@ -44,6 +44,7 @@ Events are the integration surface for downstream consumers, serving as the inte
 | `owner_allowlisted` | `(owner: Address, allowed: bool)` | When governance adds or removes an owner from the allowlist. | | `owner_can_be_added_to_allowlist` |
 | `registration_rate_limit_changed` | `(limit: u32, window: u32)` | When governance updates the rate limit parameters. | | `registration_rate_limit_can_be_changed` |
 | `registration_fee_set` | `(fee: i128,)` | When governance sets a flat fee for new registrations. | | `registration_fee_can_be_set` |
+| `treasury_withdrawn` | `(amount: i128,)` | When governance executes a treasury withdrawal proposal. | History | `treasury_withdrawn_emits_expected_payload` |
 
 ## Slash Economics
 

@@ -10282,4 +10282,26 @@ mod test {
         // RegistryError is #[repr(u32)]; assert the stable integer value.
         assert_eq!(RegistryError::StakeOverflow as u32, 40);
     }
+
+    #[test]
+    fn treasury_withdrawn_emits_expected_payload() {
+        let (env, client, admin, token_id, treasury) = setup_staking();
+        let sac = token::StellarAssetClient::new(&env, &token_id);
+        sac.mint(&treasury, &500);
+
+        let pid = client.propose_withdraw_from_treasury(&admin, &250);
+        client.approve_proposal(&admin, &pid);
+        advance_ledger(&env, TIMELOCK_LEDGERS);
+        client.execute_proposal(&admin, &pid);
+
+        let topic = Symbol::new(&env, "treasury_withdrawn");
+        let found = env.events().all().iter().find(|(emitter, topics, _)| {
+            emitter == &client.address
+                && topics.get(0).and_then(|t| Symbol::try_from_val(&env, &t).ok())
+                    == Some(topic.clone())
+        });
+        let (_, _, data) = found.expect("treasury_withdrawn event must be emitted");
+        let (amount,): (i128,) = data.into_val(&env);
+        assert_eq!(amount, 250);
+    }
 }
