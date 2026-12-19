@@ -3713,8 +3713,6 @@ impl LuminaRegistry {
         Self::page_after(&env, &owned, &cursor, limit)
     }
 
-    /// Update a registered contract's name and description.
-    /// Only the current registered owner can call this.
     /// Renew a registration, adding EXPIRY_LEDGERS to its expiration.
     /// Only the registered owner can call this.
     pub fn renew(env: Env, owner: Address, contract_id: Address) -> Result<(), RegistryError> {
@@ -3755,6 +3753,36 @@ impl LuminaRegistry {
         Ok(())
     }
 
+    /// Replace the `name` and `description` on an existing registration.
+    ///
+    /// Only the current registered owner can call this. `owner` must authorize
+    /// the call; the host will panic if authorization is absent.
+    ///
+    /// **No format validation is performed.** Unlike `register_contract`, this
+    /// entrypoint does not check that `name` or `description` are non-empty or
+    /// within any length limit. Callers are responsible for supplying
+    /// well-formed values.
+    ///
+    /// # Arguments
+    ///
+    /// * `owner` — the address recorded as the registration owner; must
+    ///   authorize the call.
+    /// * `contract_id` — the previously registered contract whose metadata is
+    ///   being updated.
+    /// * `name` — new human-readable name for the contract.
+    /// * `description` — new short description of what the contract does.
+    ///
+    /// # Returns
+    ///
+    /// `Ok(())` on success. Emits a `metadata_updated` event carrying
+    /// `(contract_id, owner, name)`.
+    ///
+    /// # Errors
+    ///
+    /// | Error | Condition |
+    /// |-------|-----------|
+    /// | [`RegistryError::ContractNotFound`] | No registration exists for `contract_id`. |
+    /// | [`RegistryError::NotOwner`] | `owner` is not the address recorded on the registration. |
     pub fn update_metadata(
         env: Env,
         owner: Address,
