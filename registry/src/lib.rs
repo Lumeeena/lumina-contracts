@@ -10324,4 +10324,35 @@ mod test {
         assert_eq!(staker, owner);
         assert_eq!(amount, 600);
     }
+
+    #[test]
+    fn stake_slashed_emits_expected_payload() {
+        let (env, client, admin, token_id, treasury) = setup_staking();
+        let (_owner, target) = register_and_stake(&env, &client, &token_id, 1_000);
+        let reason = String::from_str(&env, "policy violation");
+
+        let pid = client.propose_slash(&admin, &target, &300, &reason);
+        client.approve_proposal(&admin, &pid);
+        advance_ledger(&env, TIMELOCK_LEDGERS);
+        client.execute_proposal(&admin, &pid);
+
+        let topic = Symbol::new(&env, "stake_slashed");
+        let found = env.events().all().iter().find(|(emitter, topics, _)| {
+            emitter == &client.address
+                && topics.get(0).and_then(|t| Symbol::try_from_val(&env, &t).ok())
+                    == Some(topic.clone())
+        });
+        let (_, _, data) = found.expect("stake_slashed event must be emitted");
+        let (contract_id, slashed_amount, emitted_reason, emitted_treasury): (
+            Address,
+            i128,
+            String,
+            Address,
+        ) = data.into_val(&env);
+        assert_eq!(contract_id, target);
+        assert_eq!(slashed_amount, 300);
+        assert_eq!(emitted_reason, reason);
+        assert_eq!(emitted_treasury, treasury);
+        assert_eq!(client.get_stake(&target), 700);
+    }
 }
