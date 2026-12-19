@@ -10301,4 +10301,23 @@ mod test {
         let (minimum,): (i128,) = found.expect("minimum_stake_set event emitted").into_val(&env);
         assert_eq!(minimum, 500);
     }
+
+    #[test]
+    fn paused_set_event_emits_expected_payload() {
+        let (env, client, admin) = setup();
+        let pid = client.propose_set_paused(&admin, &true);
+        env.ledger().with_mut(|l| l.sequence_number += TIMELOCK_LEDGERS);
+        client.execute_proposal(&admin, &pid);
+
+        let topic = Symbol::new(&env, "paused_set");
+        let mut found = None;
+        for (_emitter, topics, data) in env.events().all().iter() {
+            let first = topics.get(0).and_then(|t| Symbol::try_from_val(&env, &t).ok());
+            if first == Some(topic.clone()) {
+                found = Some(data);
+            }
+        }
+        let (paused,): (bool,) = found.expect("paused_set event emitted").into_val(&env);
+        assert!(paused);
+    }
 }
