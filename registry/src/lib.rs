@@ -33,7 +33,11 @@
 //! 2. Other admins call `approve_proposal`; each unique approval is counted
 //!    and a `proposal_approved` event emitted.  When the threshold is reached
 //!    the proposal becomes *ready* and a `proposal_ready` event is emitted —
-//!    but it is **not** executed yet.
+//!    but it is **not** executed yet. Under weighted voting (#247) approvals
+//!    are counted by **summed weight** — an admin whose weight was never set
+//!    votes with the default weight of 1 — and a threshold proposal is valid
+//!    only while it does not exceed `total_admin_weight`, checked both at
+//!    proposal time and again at execution time.
 //! 3. After `TIMELOCK_LEDGERS` ledgers have elapsed since the proposal became
 //!    ready, anyone may call `execute_proposal`; a `proposal_executed` event
 //!    is emitted.
@@ -1239,7 +1243,14 @@ impl LuminaRegistry {
         let admins = Self::admin_index(&env);
         access_control::assert_admin(&admins, &proposer)?;
 
-        if new_threshold == 0 || new_threshold > admins.len() {
+        // Under weighted voting (#247) the threshold is a minimum summed
+        // weight, so proposal-time validation compares against
+        // `total_admin_weight`, exactly as the execution-time arm in
+        // `apply_action` does. With the default weight of 1 per admin the two
+        // bounds coincide, which is what keeps unweighted deployments'
+        // rejection behaviour unchanged.
+        let total_weight = Self::total_admin_weight(&env);
+        if new_threshold == 0 || new_threshold > total_weight {
             return Err(RegistryError::InvalidThreshold);
         }
 
