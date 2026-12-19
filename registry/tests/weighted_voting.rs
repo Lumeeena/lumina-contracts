@@ -20,9 +20,7 @@
 use soroban_sdk::testutils::{Address as _, Ledger};
 use soroban_sdk::{Address, Env};
 
-use lumina_registry::{
-    LuminaRegistry, LuminaRegistryClient, ProposalAction, RegistryError, TIMELOCK_LEDGERS,
-};
+use lumina_registry::{LuminaRegistry, LuminaRegistryClient, RegistryError, TIMELOCK_LEDGERS};
 
 fn setup_two_admins() -> (Env, LuminaRegistryClient<'static>, Address, Address) {
     let env = Env::default();

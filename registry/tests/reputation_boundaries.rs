@@ -67,12 +67,7 @@ fn make_record(env: &Env, amount: i128, label: &str) -> SlashRecord {
     }
 }
 
-fn inject_slashes(
-    env: &Env,
-    contract_addr: &Address,
-    target: &Address,
-    records: Vec<SlashRecord>,
-) {
+fn inject_slashes(env: &Env, contract_addr: &Address, target: &Address, records: Vec<SlashRecord>) {
     env.as_contract(contract_addr, || {
         env.storage()
             .persistent()

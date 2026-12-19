@@ -123,7 +123,7 @@ jobs:
         with:
           targets: wasm32v1-none
       - name: Build wasm
-        run: cargo build --release --target wasm32v1-none -p lumina_registry
+        run: cargo build --release --target wasm32v1-none -p lumina-registry
       - name: Check wasm size budget
         run: |
           wasm=target/wasm32v1-none/release/lumina_registry.wasm
