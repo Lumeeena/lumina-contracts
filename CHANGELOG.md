@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **Added `DataKey::PreviousStakeToken`** -- stores the previous staking token address prior to reconfiguration. Variant names are preserved in `#[contractype]` enum, so adding this new variant is safe for upgrades.
 - **Added `DataKey::PreviousTreasury`** -- stores the previous treasury address prior to reconfiguration. Same upgrade-safe semantics.
 - **Added `DataKey::LastActivity`** -- records the ledge sequence number of the most recent activity for a registration (verification, registration, or stake change). This is the only new write and it is updated at the existing mutation points, not on read.
+- **Proposals written before `Proposal.executor` existed decode again** -- adding that field made every proposal stored by version 7 trap in `get_proposal`, `approve_proposal` and `execute_proposal` after an upgrade. `load_proposal` now reads the missing field as `None`. No migration is needed.
+- **Stake deposited before per-staker tracking can be withdrawn again** -- version 7 recorded only a registration's total stake, so after an upgrade `withdraw_stake` returned `InsufficientStake` and the tokens were stuck. That stake is now credited to the registration's current owner the first time `stake` or `withdraw_stake` runs on it.
 - Storage changes are backwards-compatible: new code can decode entries written by old code, and vice-versa, because variant names are preserved.
 
 ### Reputation decay
