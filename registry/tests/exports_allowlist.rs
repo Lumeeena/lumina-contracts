@@ -44,6 +44,7 @@ const EXPECTED_EXPORTS: &[&str] = &[
     "deactivate",
     "deregister",
     "execute_proposal",
+    "forfeit_stale_proposal_deposit",
     "get_active_category_count",
     "get_active_contract_count",
     "get_active_contract_ids",
@@ -71,6 +72,7 @@ const EXPECTED_EXPORTS: &[&str] = &[
     "get_minimum_stake",
     "get_pending_owner",
     "get_proposal",
+    "get_proposal_deposit",
     "get_registration_fee",
     "get_registry_stats",
     "get_reputation",
@@ -97,6 +99,7 @@ const EXPECTED_EXPORTS: &[&str] = &[
     "propose_set_allowlist_enabled",
     "propose_set_allowlisted",
     "propose_set_paused",
+    "propose_set_proposal_deposit",
     "propose_set_rate_limit",
     "propose_set_registration_fee",
     "propose_set_verified",
@@ -164,9 +167,7 @@ fn exported_functions_match_allowlist() {
 
     let mut report = String::new();
     if !unexpected.is_empty() {
-        report.push_str(
-            "\nUnexpected exported entrypoints (in the wasm, not in the allowlist):\n",
-        );
+        report.push_str("\nUnexpected exported entrypoints (in the wasm, not in the allowlist):\n");
         for name in &unexpected {
             report.push_str(&format!("  + {name}\n"));
         }

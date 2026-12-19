@@ -17,9 +17,19 @@ CLI_BIN := target/release/registry-cli
 
 build:
 	$(CARGO) build --workspace --target $(WASM_TARGET) --release
+	# The example contracts are `exclude`d from the workspace (root
+	# Cargo.toml), so the workspace build above never emits their wasm, yet
+	# registry/tests/wasm_targets.rs loads the consumer example as one of the
+	# shipped modules. Build it here so `make build` leaves behind everything
+	# that test reads. `--target-dir target` is required because an excluded
+	# crate would otherwise write into examples/*/target.
+	$(CARGO) build --manifest-path examples/registry-consumer/Cargo.toml \
+		--target $(WASM_TARGET) --release --target-dir target
 
 build-canary:
 	$(CARGO) build --workspace --target $(CANARY_WASM_TARGET) --release
+	$(CARGO) build --manifest-path examples/registry-consumer/Cargo.toml \
+		--target $(CANARY_WASM_TARGET) --release --target-dir target
 
 # Both wasm targets, so a host-incompatible artifact is caught by the test
 # suite instead of at deploy time.

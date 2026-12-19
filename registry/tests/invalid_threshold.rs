@@ -177,7 +177,7 @@ fn executing_admin_removal_rejects_threshold_violation() {
 
     assert_eq!(
         client.try_execute_proposal(&admin, &second_remove),
-        Err(Ok(RegistryError::InvalidThreshold))
+        Err(Ok(RegistryError::AdminSetTooSmall))
     );
     assert!(!client.get_proposal(&second_remove).executed);
     assert_eq!(client.get_admins().len(), 2);

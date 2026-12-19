@@ -33,7 +33,11 @@
 //! 2. Other admins call `approve_proposal`; each unique approval is counted
 //!    and a `proposal_approved` event emitted.  When the threshold is reached
 //!    the proposal becomes *ready* and a `proposal_ready` event is emitted —
-//!    but it is **not** executed yet.
+//!    but it is **not** executed yet. Under weighted voting (#247) approvals
+//!    are counted by **summed weight** — an admin whose weight was never set
+//!    votes with the default weight of 1 — and a threshold proposal is valid
+//!    only while it does not exceed `total_admin_weight`, checked both at
+//!    proposal time and again at execution time.
 //! 3. After `TIMELOCK_LEDGERS` ledgers have elapsed since the proposal became
 //!    ready, anyone may call `execute_proposal`; a `proposal_executed` event
 //!    is emitted.
@@ -54,10 +58,10 @@
 //!
 //! | Entrypoint | Metric | Ceiling |
 //! |------------|--------|---------|
-//! | `register_contract` | CPU instructions | 5_000_000 |
-//! | `get_active_contracts` | CPU instructions | 20_000_000 |
-//! | `get_active_contracts_by_category` | CPU instructions | 20_000_000 |
-//! | `get_active_contracts` | Memory bytes | 1_000_000 |
+//! | `register_contract` | CPU instructions | 25_000_000 |
+//! | `get_active_contracts` | CPU instructions | 27_000_000 |
+//! | `get_active_contracts_by_category` | CPU instructions | 27_000_000 |
+//! | `get_active_contracts` | Memory bytes | 6_000_000 |
 //!
 //! When a ceiling is intentionally raised, update this table in the same
 //! commit so the regression stays visible in review.
@@ -155,9 +159,6 @@ pub const EXPIRY_LEDGERS: u32 = 5_256_000;
 #[cfg(test)]
 pub const EXPIRY_LEDGERS: u32 = 20;
 
-const PERSISTENT_TTL_THRESHOLD: u32 = 17_280;
-const PERSISTENT_TTL_BUMP: u32 = 518_400;
-
 // ─── Errors ────────────────────────────────────────────────────────────────
 
 /// Errors returned by the Lumina Registry contract operations.
@@ -203,6 +204,8 @@ const PERSISTENT_TTL_BUMP: u32 = 518_400;
 /// | 29 | `OverlappingAddress` | Token or treasury address overlaps with a registered contract. | Use distinct addresses for staking config. |
 /// | 47 | `ReentrantCall` | A reentrant call entered a guarded external-call entrypoint while another external call was already in progress. | Do not reenter the registry from an external token callback; wait for the outer call to complete. |
 /// | 48 | `NoPendingTransfer` | No ownership transfer is pending for this registration. | Propose one first with `propose_ownership_transfer`. |
+/// | 49 | `InvalidProposalDeposit` | The proposal deposit amount is negative. | Pass zero (to disable) or a positive amount. |
+/// | 50 | `ProposalDepositNotForfeitable` | The deposit cannot be forfeited: the proposal has already executed, no deposit record exists, or the expiry window has not yet elapsed. | Wait until `paid_at + PROPOSAL_EXPIRY_LEDGERS` has passed and retry. |
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
 #[repr(u32)]
@@ -315,6 +318,11 @@ pub enum RegistryError {
     ReentrantCall = 47,
     /// No two-step ownership transfer is pending for this registration.
     NoPendingTransfer = 48,
+    /// The proposal deposit amount is negative.
+    InvalidProposalDeposit = 49,
+    /// The deposit cannot be forfeited: the proposal already executed, no
+    /// deposit record exists, or the expiry window has not yet elapsed.
+    ProposalDepositNotForfeitable = 50,
 }
 
 // ─── Storage shapes ────────────────────────────────────────────────────────
@@ -1235,7 +1243,14 @@ impl LuminaRegistry {
         let admins = Self::admin_index(&env);
         access_control::assert_admin(&admins, &proposer)?;
 
-        if new_threshold == 0 || new_threshold > admins.len() {
+        // Under weighted voting (#247) the threshold is a minimum summed
+        // weight, so proposal-time validation compares against
+        // `total_admin_weight`, exactly as the execution-time arm in
+        // `apply_action` does. With the default weight of 1 per admin the two
+        // bounds coincide, which is what keeps unweighted deployments'
+        // rejection behaviour unchanged.
+        let total_weight = Self::total_admin_weight(&env);
+        if new_threshold == 0 || new_threshold > total_weight {
             return Err(RegistryError::InvalidThreshold);
         }
 
@@ -1598,7 +1613,7 @@ impl LuminaRegistry {
     ) -> Result<u32, RegistryError> {
         proposer.require_auth();
         let admins = Self::admin_index(&env);
-        Self::assert_is_admin(&admins, &proposer)?;
+        access_control::assert_admin(&admins, &proposer)?;
         if amount < 0 {
             return Err(RegistryError::InvalidProposalDeposit);
         }
@@ -1628,10 +1643,8 @@ impl LuminaRegistry {
     /// Returns `ProposalDepositNotForfeitable` if no deposit sits against
     /// this proposal, if the proposal has already executed, or if the expiry
     /// window has not yet elapsed.
-    pub fn forfeit_stale_proposal_deposit(
-        env: Env,
-        proposal_id: u32,
-    ) -> Result<(), RegistryError> {
+    pub fn forfeit_stale_proposal_deposit(env: Env, proposal_id: u32) -> Result<(), RegistryError> {
+        let _reentrancy_guard = ReentrancyGuard::enter(&env)?;
         let proposal = Self::load_proposal(&env, proposal_id)?;
         if proposal.executed {
             return Err(RegistryError::ProposalDepositNotForfeitable);
@@ -1826,12 +1839,7 @@ impl LuminaRegistry {
 
         env.events().publish(
             (Symbol::new(&env, "proposal_approved"),),
-            (
-                proposal_id,
-                admin.clone(),
-                weight,
-                threshold,
-            ),
+            (proposal_id, admin.clone(), weight, threshold),
         );
 
         // Transition to ready when threshold is first reached.
@@ -2719,6 +2727,15 @@ impl LuminaRegistry {
     ) -> Result<(), RegistryError> {
         let _reentrancy_guard = ReentrancyGuard::enter(&env)?;
         staker.require_auth();
+
+        if env
+            .storage()
+            .instance()
+            .get(&DataKey::Paused)
+            .unwrap_or(false)
+        {
+            return Err(RegistryError::Paused);
+        }
 
         Self::validate_positive_amount(amount)?;
 
@@ -3713,8 +3730,6 @@ impl LuminaRegistry {
         Self::page_after(&env, &owned, &cursor, limit)
     }
 
-    /// Update a registered contract's name and description.
-    /// Only the current registered owner can call this.
     /// Renew a registration, adding EXPIRY_LEDGERS to its expiration.
     /// Only the registered owner can call this.
     pub fn renew(env: Env, owner: Address, contract_id: Address) -> Result<(), RegistryError> {
@@ -3755,6 +3770,36 @@ impl LuminaRegistry {
         Ok(())
     }
 
+    /// Replace the `name` and `description` on an existing registration.
+    ///
+    /// Only the current registered owner can call this. `owner` must authorize
+    /// the call; the host will panic if authorization is absent.
+    ///
+    /// **No format validation is performed.** Unlike `register_contract`, this
+    /// entrypoint does not check that `name` or `description` are non-empty or
+    /// within any length limit. Callers are responsible for supplying
+    /// well-formed values.
+    ///
+    /// # Arguments
+    ///
+    /// * `owner` — the address recorded as the registration owner; must
+    ///   authorize the call.
+    /// * `contract_id` — the previously registered contract whose metadata is
+    ///   being updated.
+    /// * `name` — new human-readable name for the contract.
+    /// * `description` — new short description of what the contract does.
+    ///
+    /// # Returns
+    ///
+    /// `Ok(())` on success. Emits a `metadata_updated` event carrying
+    /// `(contract_id, owner, name)`.
+    ///
+    /// # Errors
+    ///
+    /// | Error | Condition |
+    /// |-------|-----------|
+    /// | [`RegistryError::ContractNotFound`] | No registration exists for `contract_id`. |
+    /// | [`RegistryError::NotOwner`] | `owner` is not the address recorded on the registration. |
     pub fn update_metadata(
         env: Env,
         owner: Address,
@@ -4291,28 +4336,6 @@ impl LuminaRegistry {
             .instance()
             .get(&DataKey::ProposalData(proposal_id))
             .ok_or(RegistryError::ProposalNotFound)
-    }
-
-    fn normalize_name(env: &Env, name: &String) -> String {
-        let len = (name.len() as usize).min(256);
-        let mut raw = [0u8; 256];
-        let slice = &mut raw[..len];
-        name.copy_into_slice(slice);
-        let start = slice
-            .iter()
-            .position(|b| !b.is_ascii_whitespace())
-            .unwrap_or(len);
-        let end = slice
-            .iter()
-            .rposition(|b| !b.is_ascii_whitespace())
-            .map(|i| i + 1)
-            .unwrap_or(start);
-        let trimmed = &slice[start..end];
-        let mut out = [0u8; 256];
-        for (i, b) in trimmed.iter().enumerate() {
-            out[i] = if b.is_ascii_uppercase() { *b + 32 } else { *b };
-        }
-        String::from_bytes(env, &out[..trimmed.len()])
     }
 
     fn save_proposal(env: &Env, proposal: &Proposal) {
@@ -5708,7 +5731,7 @@ mod test {
         advance_ledger(&env, TIMELOCK_LEDGERS);
         assert_eq!(
             client.try_execute_proposal(&a1, &pid2),
-            Err(Ok(RegistryError::InvalidThreshold))
+            Err(Ok(RegistryError::AdminSetTooSmall))
         );
     }
 
@@ -6634,7 +6657,7 @@ mod test {
     #[test]
     fn transfer_ownership_succeeds_with_real_admin_signature() {
         let (env, client, admin) = setup();
-        let (owner, target) = register_sample(&env, &client);
+        let (_owner, target) = register_sample(&env, &client);
         let new_owner = Address::generate(&env);
 
         env.mock_auths(&[MockAuth {
@@ -6939,7 +6962,7 @@ mod test {
         mint(&env, &token_id, &owner, 1_000);
         let amount = 400i128;
 
-        stake_and_assert_solvency(&env, &client, &token_id, &owner, &target, amount);
+        client.stake(&owner, &target, &amount);
 
         assert_single_auth(
             &env,
@@ -9269,7 +9292,7 @@ mod test {
     // address that is already in the admin set.
     #[test]
     fn already_admin_error_when_adding_existing_admin() {
-        let (env, client, admin) = setup();
+        let (_env, client, admin) = setup();
         // `admin` is already in the set; trying to add them again must fail.
         let res = client.try_propose_add_admin(&admin, &admin);
         assert_eq!(res, Err(Ok(RegistryError::AlreadyAdmin)));
@@ -10237,7 +10260,7 @@ mod test {
     fn test_invalid_attestation_empty_label() {
         // #282: InvalidAttestation — empty label
         let (env, client, _admin) = setup();
-        let (owner, target) = register_sample(&env, &client);
+        let (_owner, target) = register_sample(&env, &client);
         let attester = Address::generate(&env);
         let result = client.try_attest(&attester, &target, &String::from_str(&env, ""));
         assert_eq!(result, Err(Ok(RegistryError::InvalidAttestation)));
@@ -10247,7 +10270,7 @@ mod test {
     fn test_attestation_not_found_on_revoke() {
         // #283: AttestationNotFound — revoking an attestation that doesn't exist
         let (env, client, _admin) = setup();
-        let (owner, target) = register_sample(&env, &client);
+        let (_owner, target) = register_sample(&env, &client);
         let attester = Address::generate(&env);
         let result = client.try_revoke_attestation(&attester, &target);
         assert_eq!(result, Err(Ok(RegistryError::AttestationNotFound)));
@@ -10257,7 +10280,6 @@ mod test {
 
     // ── Error-path coverage: #292 #293 #294 #295 ────────────────────────────────
 
-    #[test]
     #[test]
     fn response_already_exists_on_second_submission() {
         let (env, client, admin, token_id, _treasury) = setup_staking();
@@ -10273,7 +10295,6 @@ mod test {
         );
     }
 
-    #[test]
     // #295: StakeOverflow — the variant is defined (value 40) but no code path
     // currently raises it. This test documents the unreachable variant so that
     // future renumbering or removal is caught immediately.

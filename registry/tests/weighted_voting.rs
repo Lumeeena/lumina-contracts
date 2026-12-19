@@ -15,14 +15,13 @@
 //!   - admin removal: cannot leave the remaining summed weight below threshold.
 //!   - invalid input: weight = 0 is rejected.
 //!
-//! See `docs/weighted_governance.md` for the user-facing semantics.
+//! See the "Governance model (multi-sig admin)" section of the crate-level
+//! docs in `registry/src/lib.rs` for the user-facing semantics.
 
 use soroban_sdk::testutils::{Address as _, Ledger};
 use soroban_sdk::{Address, Env};
 
-use lumina_registry::{
-    LuminaRegistry, LuminaRegistryClient, ProposalAction, RegistryError, TIMELOCK_LEDGERS,
-};
+use lumina_registry::{LuminaRegistry, LuminaRegistryClient, RegistryError, TIMELOCK_LEDGERS};
 
 fn setup_two_admins() -> (Env, LuminaRegistryClient<'static>, Address, Address) {
     let env = Env::default();
@@ -30,12 +29,21 @@ fn setup_two_admins() -> (Env, LuminaRegistryClient<'static>, Address, Address) 
     env.ledger().with_mut(|info| {
         info.min_persistent_entry_ttl = TIMELOCK_LEDGERS * 4;
         info.min_temp_entry_ttl = TIMELOCK_LEDGERS * 4;
-        info.max_entry_ttl = TIMELOCK_LEDGERS * 8;
+        info.max_entry_ttl = TIMELOCK_LEDGERS * 32;
     });
     let admin_a = Address::generate(&env);
     let admin_b = Address::generate(&env);
     // Bootstrap with admin_a, then add admin_b under threshold=1.
     let contract_id = env.register(LuminaRegistry, (&admin_a,));
+
+    // Several proposals are approved in sequence, so keep the contract
+    // instance loadable well past the accumulated timelock advances.
+    env.as_contract(&contract_id, || {
+        env.storage()
+            .instance()
+            .extend_ttl(TIMELOCK_LEDGERS * 16, TIMELOCK_LEDGERS * 32);
+    });
+
     let client = LuminaRegistryClient::new(&env, &contract_id);
     let pid = client.propose_add_admin(&admin_a, &admin_b);
     client.approve_proposal(&admin_a, &pid);
@@ -132,17 +140,22 @@ fn removing_heavy_admin_must_leave_enough_weight_for_threshold() {
     client.execute_proposal(&admin_a, &pid);
 
     // Removing admin_a would leave weight = 2 < 6; the apply step rejects it.
+    // Approvals must themselves clear the raised threshold: admin_a (5) plus
+    // admin_b (1) reaches exactly 6.
     let pid = client.propose_remove_admin(&admin_a, &admin_a);
     client.approve_proposal(&admin_a, &pid);
+    client.approve_proposal(&admin_b, &pid);
     advance_timelock(&env);
     assert_eq!(
         client.try_execute_proposal(&admin_a, &pid),
         Err(Ok(RegistryError::InvalidThreshold))
     );
 
-    // Removing a weight-1 admin is fine: weight still 7-1 = 6 >= 6.
+    // Removing a weight-1 admin is fine: weight still 7-1 = 6 >= 6. The
+    // approvals again need summed weight 6: admin_a (5) + admin_b (1).
     let pid = client.propose_remove_admin(&admin_a, &admin_b);
     client.approve_proposal(&admin_a, &pid);
+    client.approve_proposal(&admin_b, &pid);
     advance_timelock(&env);
     client.execute_proposal(&admin_a, &pid);
     assert!(client.get_proposal(&pid).executed);
@@ -151,14 +164,33 @@ fn removing_heavy_admin_must_leave_enough_weight_for_threshold() {
 #[test]
 fn change_threshold_cannot_exceed_total_weight() {
     let (env, client, admin_a, _admin_b) = setup_two_admins();
-    // Total weight is 2, so 3 must be rejected.
-    let pid = client.propose_change_threshold(&admin_a, &3u32);
+
+    // Raise admin_a's weight so the total (4+1) admits a threshold of 3 at
+    // proposal time — the propose guard compares against summed weight.
+    let pid = client.propose_set_admin_weight(&admin_a, &admin_a, &4u32);
     client.approve_proposal(&admin_a, &pid);
     advance_timelock(&env);
+    client.execute_proposal(&admin_a, &pid);
+
+    // Valid when proposed: total weight 5 supports a threshold of 3.
+    let change_pid = client.propose_change_threshold(&admin_a, &3u32);
+    client.approve_proposal(&admin_a, &change_pid);
+    advance_timelock(&env);
+
+    // Lower the weight back while the change is still pending, so the total
+    // (1+1) no longer supports the threshold the proposal carries.
+    let pid = client.propose_set_admin_weight(&admin_a, &admin_a, &1u32);
+    client.approve_proposal(&admin_a, &pid);
+    advance_timelock(&env);
+    client.execute_proposal(&admin_a, &pid);
+    assert_eq!(client.get_total_admin_weight(), 2);
+
     assert_eq!(
-        client.try_execute_proposal(&admin_a, &pid),
+        client.try_execute_proposal(&admin_a, &change_pid),
         Err(Ok(RegistryError::InvalidThreshold))
     );
+    assert!(!client.get_proposal(&change_pid).executed);
+    assert_eq!(client.get_threshold(), 1);
 }
 
 #[test]

@@ -85,9 +85,18 @@ fn not_initialized_when_the_admin_set_is_missing() {
     wipe_governance_state(&env, &id);
 
     // Removing the `NotInitialized` branches must make these fail.
-    assert_eq!(client.try_get_admins(), Err(Ok(RegistryError::NotInitialized)));
-    assert_eq!(client.try_get_admin(), Err(Ok(RegistryError::NotInitialized)));
-    assert_eq!(client.try_get_threshold(), Err(Ok(RegistryError::NotInitialized)));
+    assert_eq!(
+        client.try_get_admins(),
+        Err(Ok(RegistryError::NotInitialized))
+    );
+    assert_eq!(
+        client.try_get_admin(),
+        Err(Ok(RegistryError::NotInitialized))
+    );
+    assert_eq!(
+        client.try_get_threshold(),
+        Err(Ok(RegistryError::NotInitialized))
+    );
 }
 
 #[test]

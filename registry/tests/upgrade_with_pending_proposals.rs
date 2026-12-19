@@ -141,14 +141,10 @@ fn multiple_pending_proposals_survive_upgrade() {
     client.execute_proposal(&admin, &up_pid);
 
     let a: Option<Proposal> = env.as_contract(&client.address, || {
-        env.storage()
-            .instance()
-            .get(&DataKey::ProposalData(pid_a))
+        env.storage().instance().get(&DataKey::ProposalData(pid_a))
     });
     let b: Option<Proposal> = env.as_contract(&client.address, || {
-        env.storage()
-            .instance()
-            .get(&DataKey::ProposalData(pid_b))
+        env.storage().instance().get(&DataKey::ProposalData(pid_b))
     });
     assert!(a.is_some(), "proposal A slot missing after upgrade");
     assert!(b.is_some(), "proposal B slot missing after upgrade");

@@ -4,8 +4,8 @@
 //! Each assertion checks the exact RegistryError variant, not just failure.
 
 use lumina_registry::{
-    Category, LuminaRegistry, LuminaRegistryClient, RegistryError,
-    SLASH_LOCK_LEDGERS, TIMELOCK_LEDGERS,
+    Category, LuminaRegistry, LuminaRegistryClient, RegistryError, SLASH_LOCK_LEDGERS,
+    TIMELOCK_LEDGERS,
 };
 use soroban_sdk::{
     testutils::{Address as _, Ledger},
@@ -40,7 +40,8 @@ fn register(env: &Env, client: &LuminaRegistryClient) -> (Address, Address) {
 }
 
 fn advance(env: &Env, ledgers: u32) {
-    env.ledger().set_sequence_number(env.ledger().sequence() + ledgers);
+    env.ledger()
+        .set_sequence_number(env.ledger().sequence() + ledgers);
 }
 
 fn execute(env: &Env, client: &LuminaRegistryClient, admin: &Address, proposal: u32) {
