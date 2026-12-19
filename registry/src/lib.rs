@@ -1052,6 +1052,26 @@ impl LuminaRegistry {
 
     // ── Initialization ──────────────────────────────────────────────────────
 
+    /// Set the admin set and threshold of a registry that has none.
+    ///
+    /// New deployments do not need this: `__constructor` already sets one
+    /// bootstrap admin with a threshold of 1, so calling it on them returns
+    /// `AlreadyInitialized`. It remains for instances deployed before the
+    /// constructor existed. Whoever calls first chooses the admins.
+    ///
+    /// Also sets the proposal and registration counters to zero. Emits no
+    /// event. Later changes go through governance proposals.
+    ///
+    /// - `admins`: at least two distinct addresses. Each must authorize the call.
+    /// - `threshold`: approvals a proposal needs, from 1 to the number of admins.
+    ///
+    /// Returns nothing on success. Errors, in the order checked:
+    /// - `AlreadyInitialized`: an admin set is already stored.
+    /// - `AdminSetTooSmall`: fewer than two admins.
+    /// - `InvalidThreshold`: `threshold` is zero or above the number of admins.
+    ///
+    /// A missing authorization or a repeated admin aborts the call instead of
+    /// returning one of these errors.
     pub fn initialize(env: Env, admins: Vec<Address>, threshold: u32) -> Result<(), RegistryError> {
         if env.storage().instance().has(&DataKey::Admins) {
             return Err(RegistryError::AlreadyInitialized);
