@@ -10320,4 +10320,26 @@ mod test {
         let (paused,): (bool,) = found.expect("paused_set event emitted").into_val(&env);
         assert!(paused);
     }
+
+    #[test]
+    fn superseded_by_event_emits_expected_payload() {
+        let (env, client, _admin) = setup();
+        let (owner, old) = register_sample(&env, &client);
+        let new_contract = register_for(&env, &client, &owner);
+
+        client.set_superseded_by(&owner, &old, &new_contract);
+
+        let topic = Symbol::new(&env, "superseded_by");
+        let mut found = None;
+        for (_emitter, topics, data) in env.events().all().iter() {
+            let first = topics.get(0).and_then(|t| Symbol::try_from_val(&env, &t).ok());
+            if first == Some(topic.clone()) {
+                found = Some(data);
+            }
+        }
+        let (ev_old, ev_new): (Address, Address) =
+            found.expect("superseded_by event emitted").into_val(&env);
+        assert_eq!(ev_old, old);
+        assert_eq!(ev_new, new_contract);
+    }
 }
