@@ -449,3 +449,32 @@ fn proposal_deposit_set_event_payload() {
     });
     assert!(found, "expected proposal_deposit_set payload (amount,)");
 }
+
+// ─── proposal_deposit_refunded ──────────────────────────────────────────────
+// Consumer: Indexer
+
+#[test]
+fn proposal_deposit_refunded_event_payload() {
+    let (env, client, admin) = setup();
+    let deposit: i128 = 250;
+    let set_pid = client.propose_set_proposal_deposit(&admin, &deposit);
+    client.approve_proposal(&admin, &set_pid);
+    advance_ledger(&env, lumina_registry::TIMELOCK_LEDGERS);
+    client.execute_proposal(&admin, &set_pid);
+
+    let pid = client.propose_set_rate_limit(&admin, &5, &100);
+    client.approve_proposal(&admin, &pid);
+    advance_ledger(&env, lumina_registry::TIMELOCK_LEDGERS);
+    client.execute_proposal(&admin, &pid);
+
+    assert_event_emitted(&env, &client.address, "proposal_deposit_refunded");
+    let sym = Symbol::new(&env, "proposal_deposit_refunded");
+    let found = env.events().all().iter().any(|(emitter, topics, data)| {
+        emitter == client.address
+            && topics.iter().any(|t| Symbol::try_from_val(&env, &t).map(|s| s == sym).unwrap_or(false))
+            && <(u32, Address, i128)>::try_from_val(&env, &data)
+                .map(|(id, proposer, amt)| id == pid && proposer == admin && amt == deposit)
+                .unwrap_or(false)
+    });
+    assert!(found, "expected proposal_deposit_refunded payload (proposal_id, proposer, amount)");
+}
