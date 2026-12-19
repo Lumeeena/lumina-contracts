@@ -425,3 +425,27 @@ fn slash_response_added_event_payload() {
     });
     assert!(found, "expected slash_response_added payload (contract, slash_index, responder)");
 }
+
+// ─── proposal_deposit_set ───────────────────────────────────────────────────
+// Consumer: Indexer
+
+#[test]
+fn proposal_deposit_set_event_payload() {
+    let (env, client, admin) = setup();
+    let new_deposit: i128 = 500;
+    let pid = client.propose_set_proposal_deposit(&admin, &new_deposit);
+    client.approve_proposal(&admin, &pid);
+    advance_ledger(&env, lumina_registry::TIMELOCK_LEDGERS);
+    client.execute_proposal(&admin, &pid);
+
+    assert_event_emitted(&env, &client.address, "proposal_deposit_set");
+    let sym = Symbol::new(&env, "proposal_deposit_set");
+    let found = env.events().all().iter().any(|(emitter, topics, data)| {
+        emitter == client.address
+            && topics.iter().any(|t| Symbol::try_from_val(&env, &t).map(|s| s == sym).unwrap_or(false))
+            && <(i128,)>::try_from_val(&env, &data)
+                .map(|(amt,)| amt == new_deposit)
+                .unwrap_or(false)
+    });
+    assert!(found, "expected proposal_deposit_set payload (amount,)");
+}
