@@ -10282,4 +10282,20 @@ mod test {
         // RegistryError is #[repr(u32)]; assert the stable integer value.
         assert_eq!(RegistryError::StakeOverflow as u32, 40);
     }
+
+    #[test]
+    fn stake_deposited_event_payload_matches_spec() {
+        let (env, client, _admin, token_id, _treasury) = setup_staking();
+        let (owner, target) = register_and_stake(&env, &client, &token_id, 1_000);
+        let events = env.events().all();
+        let found = events.iter().any(|(_, topics, data)| {
+            let first: Option<Symbol> = topics.get(0).and_then(|v| v.try_into_val(&env).ok());
+            if first != Some(Symbol::new(&env, "stake_deposited")) {
+                return false;
+            }
+            let payload: Option<(Address, Address, i128, i128)> = data.try_into_val(&env).ok();
+            payload == Some((target.clone(), owner.clone(), 1_000, 1_000))
+        });
+        assert!(found);
+    }
 }
