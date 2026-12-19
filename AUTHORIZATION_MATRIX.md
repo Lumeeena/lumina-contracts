@@ -60,6 +60,7 @@ executes. Exceptions are called out in the "Notes" column.
 | `propose_withdraw_from_treasury` | admin | |
 | `propose_set_paused` | admin | Pause blocks every writer; `execute_proposal` and reads keep working. |
 | `propose_set_admin_weight` | admin | Weight of 0 rejected — remove the admin instead. |
+| `propose_set_proposal_deposit` | admin | Sets the deposit amount required to submit a proposal; requires admin threshold. |
 
 ## Admin direct
 
@@ -74,6 +75,7 @@ executes. Exceptions are called out in the "Notes" column.
 | `execute_proposal` | anyone | Caller only has to `require_auth` so their fees are charged. The proposal must already have reached threshold and cleared timelock. |
 | `prune_category` | anyone | Compacts an expired slot out of a category index. |
 | `prune_all_contracts` | anyone | Same, for the global list. |
+| `forfeit_stale_proposal_deposit` | anyone | Claims/forfeits the deposit on an expired, unexecuted proposal after expiry. |
 
 ## Owner
 
