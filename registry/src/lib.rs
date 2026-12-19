@@ -10304,4 +10304,24 @@ mod test {
         let (amount,): (i128,) = data.into_val(&env);
         assert_eq!(amount, 250);
     }
+
+    #[test]
+    fn stake_withdrawn_emits_expected_payload() {
+        let (env, client, _admin, token_id, _treasury) = setup_staking();
+        let (owner, target) = register_and_stake(&env, &client, &token_id, 600);
+        client.deactivate(&owner, &target);
+        client.withdraw_stake(&owner, &target);
+
+        let topic = Symbol::new(&env, "stake_withdrawn");
+        let found = env.events().all().iter().find(|(emitter, topics, _)| {
+            emitter == &client.address
+                && topics.get(0).and_then(|t| Symbol::try_from_val(&env, &t).ok())
+                    == Some(topic.clone())
+        });
+        let (_, _, data) = found.expect("stake_withdrawn event must be emitted");
+        let (contract_id, staker, amount): (Address, Address, i128) = data.into_val(&env);
+        assert_eq!(contract_id, target);
+        assert_eq!(staker, owner);
+        assert_eq!(amount, 600);
+    }
 }
