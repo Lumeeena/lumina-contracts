@@ -397,3 +397,31 @@ fn registration_fee_set_event_is_emitted() {
 // Note: staking_configured requires a real token contract for the `decimals()`
 // call during proposal execution. The event is tested indirectly through the
 // staking tests in the main test suite.
+
+// ─── slash_response_added ───────────────────────────────────────────────────
+// Consumer: Indexer
+
+#[test]
+fn slash_response_added_event_payload() {
+    let (env, client, admin) = setup();
+    let (owner, target) = register_sample(&env, &client);
+    let reason = soroban_sdk::String::from_str(&env, "misbehavior");
+    let pid = client.propose_slash_reputation(&admin, &target, &10, &reason);
+    client.approve_proposal(&admin, &pid);
+    advance_ledger(&env, lumina_registry::TIMELOCK_LEDGERS);
+    client.execute_proposal(&admin, &pid);
+
+    let reply = soroban_sdk::String::from_str(&env, "resolved");
+    client.respond_to_slash(&owner, &target, &0, &reply);
+
+    assert_event_emitted(&env, &client.address, "slash_response_added");
+    let sym = Symbol::new(&env, "slash_response_added");
+    let found = env.events().all().iter().any(|(emitter, topics, data)| {
+        emitter == client.address
+            && topics.iter().any(|t| Symbol::try_from_val(&env, &t).map(|s| s == sym).unwrap_or(false))
+            && <(Address, u32, Address)>::try_from_val(&env, &data)
+                .map(|(c, idx, resp)| c == target && idx == 0 && resp == owner)
+                .unwrap_or(false)
+    });
+    assert!(found, "expected slash_response_added payload (contract, slash_index, responder)");
+}
