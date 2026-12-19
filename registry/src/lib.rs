@@ -3119,6 +3119,23 @@ impl LuminaRegistry {
             .unwrap_or(0)
     }
 
+    /// The minimum stake set by governance, in the stake token's smallest unit.
+    ///
+    /// Zero, the default, means no minimum is set. The value is changed only by
+    /// executing a `propose_configure_minimum_stake` proposal.
+    ///
+    /// The minimum is a signal, not a requirement: no entrypoint refuses or
+    /// delists a registration for holding less. While it is above zero,
+    /// `stake_crossed_minimum` is emitted when:
+    ///
+    /// - `stake` lifts a registration's total to the minimum or over (`above`);
+    /// - a slash takes that total from the minimum or over to under it (`below`);
+    /// - `withdraw_stake` returns at least the minimum to one staker (`below`).
+    ///
+    /// Changing the minimum does not emit it for existing registrations.
+    ///
+    /// Takes no arguments, needs no authorization and returns no errors. An
+    /// uninitialized registry also answers zero.
     pub fn get_minimum_stake(env: Env) -> i128 {
         env.storage()
             .instance()
