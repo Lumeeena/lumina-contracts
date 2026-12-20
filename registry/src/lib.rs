@@ -1933,6 +1933,13 @@ impl LuminaRegistry {
     /// Deactivate a contract you own *immediately* — no proposal needed because
     /// you are the registered owner.  An admin deactivating *another* owner's
     /// contract must go through `propose_deactivate`.
+    ///
+    /// Pause behaviour (#473): deliberately exempt from the pause. Like
+    /// `withdraw_stake`, deactivation is the safe direction — an owner who
+    /// wants out during an incident should be able to take their registration
+    /// out of discovery immediately rather than wait for an unpause. It only
+    /// clears the `active` flag and adjusts the active-count counter
+    /// downward, so it cannot be used to add registry surface mid-incident.
     pub fn deactivate(
         env: Env,
         caller: Address,
@@ -2001,8 +2008,26 @@ impl LuminaRegistry {
     /// removal covers every path the contract itself controls, while pruning
     /// covers the one path it does not — the ledger garbage-collecting an
     /// entry out from under an index that still names it.
+    ///
+    /// Pause behaviour (#474): **blocked** while the registry is paused.
+    /// Unlike `deactivate`, deregistration deletes state and rewrites three
+    /// indexes, which could destroy evidence an incident investigation under a
+    /// pause exists to protect. The preconditions (deactivated, unstaked) mean
+    /// an honest owner loses nothing by waiting: the entry cannot lapse
+    /// mid-pause because `renew` is exempt, and stake is withdrawable because
+    /// `withdraw_stake` is exempt. Deletion is the only thing that must wait.
     pub fn deregister(env: Env, owner: Address, contract_id: Address) -> Result<(), RegistryError> {
         access_control::require_auth(&owner);
+
+        // Pause guard: reject state-destroying writes when paused (#474).
+        if env
+            .storage()
+            .instance()
+            .get(&DataKey::Paused)
+            .unwrap_or(false)
+        {
+            return Err(RegistryError::Paused);
+        }
 
         let entry: ContractEntry = env
             .storage()
@@ -3747,6 +3772,14 @@ impl LuminaRegistry {
     /// Only the current registered owner can call this.
     /// Renew a registration, adding EXPIRY_LEDGERS to its expiration.
     /// Only the registered owner can call this.
+    ///
+    /// Pause behaviour (#469): deliberately exempt from the pause. Renewal
+    /// pays no fee and mints no new state — it only moves the existing
+    /// registration's expiry forward — so a long pause must not be able to
+    /// let an honest, current registration lapse. The pause gates writes
+    /// that create new registry surface (registration, category edits);
+    /// keeping `renew` open keeps the "no owner is trapped by the pause"
+    /// guarantee already established for `withdraw_stake`.
     pub fn renew(env: Env, owner: Address, contract_id: Address) -> Result<(), RegistryError> {
         access_control::require_auth(&owner);
 
