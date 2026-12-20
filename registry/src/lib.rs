@@ -3129,6 +3129,19 @@ impl LuminaRegistry {
         Self::staking_config(&env)
     }
 
+    /// The fee for one registration, in the stake token's smallest unit.
+    ///
+    /// Zero, the default, means registration is free. The value is changed only
+    /// by executing a `propose_set_registration_fee` proposal.
+    ///
+    /// While it is above zero, `register_contract` transfers the fee from the
+    /// owner to the treasury, and `register_contracts` transfers it once per
+    /// entry. `deregister` does not refund it. `get_staking_config` returns the
+    /// token and the treasury. If they are not configured, registering with a
+    /// fee set fails with `StakingNotConfigured`.
+    ///
+    /// Takes no arguments, needs no authorization and returns no errors. An
+    /// uninitialized registry also answers zero.
     pub fn get_registration_fee(env: Env) -> i128 {
         env.storage()
             .instance()
