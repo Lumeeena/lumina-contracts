@@ -315,6 +315,11 @@ pub enum RegistryError {
     ReentrantCall = 47,
     /// No two-step ownership transfer is pending for this registration.
     NoPendingTransfer = 48,
+    /// The proposal deposit amount is negative.
+    InvalidProposalDeposit = 49,
+    /// `forfeit_stale_proposal_deposit` was called before the proposal's
+    /// expiry window elapsed, or the proposal has no deposit to forfeit.
+    ProposalDepositNotForfeitable = 50,
 }
 
 // ─── Storage shapes ────────────────────────────────────────────────────────
@@ -1598,7 +1603,7 @@ impl LuminaRegistry {
     ) -> Result<u32, RegistryError> {
         proposer.require_auth();
         let admins = Self::admin_index(&env);
-        Self::assert_is_admin(&admins, &proposer)?;
+        access_control::assert_admin(&admins, &proposer)?;
         if amount < 0 {
             return Err(RegistryError::InvalidProposalDeposit);
         }
@@ -1628,10 +1633,7 @@ impl LuminaRegistry {
     /// Returns `ProposalDepositNotForfeitable` if no deposit sits against
     /// this proposal, if the proposal has already executed, or if the expiry
     /// window has not yet elapsed.
-    pub fn forfeit_stale_proposal_deposit(
-        env: Env,
-        proposal_id: u32,
-    ) -> Result<(), RegistryError> {
+    pub fn forfeit_stale_proposal_deposit(env: Env, proposal_id: u32) -> Result<(), RegistryError> {
         let proposal = Self::load_proposal(&env, proposal_id)?;
         if proposal.executed {
             return Err(RegistryError::ProposalDepositNotForfeitable);
@@ -1826,12 +1828,7 @@ impl LuminaRegistry {
 
         env.events().publish(
             (Symbol::new(&env, "proposal_approved"),),
-            (
-                proposal_id,
-                admin.clone(),
-                weight,
-                threshold,
-            ),
+            (proposal_id, admin.clone(), weight, threshold),
         );
 
         // Transition to ready when threshold is first reached.
