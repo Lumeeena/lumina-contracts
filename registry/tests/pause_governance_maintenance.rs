@@ -49,7 +49,8 @@ fn registry_balance(env: &Env, registry_address: &Address, token_id: &Address) -
 }
 
 fn advance(env: &Env, ledgers: u32) {
-    env.ledger().set_sequence_number(env.ledger().sequence() + ledgers);
+    env.ledger()
+        .set_sequence_number(env.ledger().sequence() + ledgers);
 }
 
 fn execute(env: &Env, client: &LuminaRegistryClient, admin: &Address, proposal: u32) {
@@ -71,11 +72,7 @@ fn register(env: &Env, client: &LuminaRegistryClient) -> (Address, Address) {
     (owner, target)
 }
 
-fn open_staking(
-    env: &Env,
-    client: &LuminaRegistryClient,
-    admin: &Address,
-) -> (Address, Address) {
+fn open_staking(env: &Env, client: &LuminaRegistryClient, admin: &Address) -> (Address, Address) {
     let issuer = Address::generate(env);
     let token_id = env.register_stellar_asset_contract_v2(issuer).address();
     let treasury = Address::generate(env);
@@ -169,8 +166,5 @@ fn forfeit_stale_proposal_deposit_works_while_paused() {
     // Stale: the deposit is forfeited to the treasury under the pause.
     advance(&env, PROPOSAL_EXPIRY_LEDGERS);
     client.forfeit_stale_proposal_deposit(&stale_pid);
-    assert_eq!(
-        token::Client::new(&env, &token_id).balance(&treasury),
-        500
-    );
+    assert_eq!(token::Client::new(&env, &token_id).balance(&treasury), 500);
 }
