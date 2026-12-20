@@ -177,7 +177,7 @@ jobs:
             ${{ runner.os }}-cargo-registry-
       - name: Check registry-v2 fixture matches storage types
         run: |
-          if ! cargo check -p lumina-registry; then
+          if ! cargo check -p lumina_registry; then
             echo "::error::registry-v2 fixture is out of sync with the storage types."
             echo "A storage type (e.g. ContractEntry) changed without updating the"
             echo "registry-v2 upgrade fixture. Regenerate the fixture deliberately"
@@ -191,6 +191,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
       - uses: rustsec/audit-check@v1.4.1
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
