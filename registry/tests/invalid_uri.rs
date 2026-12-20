@@ -102,15 +102,11 @@ fn invalid_uri_for_uri_exceeding_max_length() {
     // Build a URI whose total byte length is 2 049 — one over the limit.
     // "https://example.com/" is 20 bytes; pad with 'x' to reach 2 049.
     let padding = "x".repeat(2049 - 20);
-    let too_long = std::format!("https://example.com/{}", padding);
+    let too_long = std::format!("https://example.com/{padding}");
     assert_eq!(too_long.len(), 2049);
 
     assert_eq!(
-        client.try_update_metadata_uri(
-            &owner,
-            &target,
-            &Some(String::from_str(&env, &too_long)),
-        ),
+        client.try_update_metadata_uri(&owner, &target, &Some(String::from_str(&env, &too_long)),),
         Err(Ok(RegistryError::InvalidUri))
     );
 }
@@ -147,15 +143,11 @@ fn valid_uri_at_exactly_max_length_is_accepted() {
     let (owner, target) = register(&env, &client);
 
     let padding = "x".repeat(2048 - 20);
-    let at_limit = std::format!("https://example.com/{}", padding);
+    let at_limit = std::format!("https://example.com/{padding}");
     assert_eq!(at_limit.len(), 2048);
 
     assert_eq!(
-        client.try_update_metadata_uri(
-            &owner,
-            &target,
-            &Some(String::from_str(&env, &at_limit)),
-        ),
+        client.try_update_metadata_uri(&owner, &target, &Some(String::from_str(&env, &at_limit)),),
         Ok(Ok(()))
     );
 }

@@ -17,9 +17,13 @@ CLI_BIN := target/release/registry-cli
 
 build:
 	$(CARGO) build --workspace --target $(WASM_TARGET) --release
+	$(CARGO) build --manifest-path examples/registry-consumer/Cargo.toml --target-dir target --target $(WASM_TARGET) --release
+	$(CARGO) build --manifest-path examples/registry-registrant/Cargo.toml --target-dir target --target $(WASM_TARGET) --release
 
 build-canary:
 	$(CARGO) build --workspace --target $(CANARY_WASM_TARGET) --release
+	$(CARGO) build --manifest-path examples/registry-consumer/Cargo.toml --target-dir target --target $(CANARY_WASM_TARGET) --release
+	$(CARGO) build --manifest-path examples/registry-registrant/Cargo.toml --target-dir target --target $(CANARY_WASM_TARGET) --release
 
 # Both wasm targets, so a host-incompatible artifact is caught by the test
 # suite instead of at deploy time.

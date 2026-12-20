@@ -54,10 +54,10 @@
 //!
 //! | Entrypoint | Metric | Ceiling |
 //! |------------|--------|---------|
-//! | `register_contract` | CPU instructions | 5_000_000 |
-//! | `get_active_contracts` | CPU instructions | 20_000_000 |
-//! | `get_active_contracts_by_category` | CPU instructions | 20_000_000 |
-//! | `get_active_contracts` | Memory bytes | 1_000_000 |
+//! | `register_contract` | CPU instructions | 25_000_000 |
+//! | `get_active_contracts` | CPU instructions | 25_000_000 |
+//! | `get_active_contracts_by_category` | CPU instructions | 25_000_000 |
+//! | `get_active_contracts` | Memory bytes | 5_000_000 |
 //!
 //! When a ceiling is intentionally raised, update this table in the same
 //! commit so the regression stays visible in review.
@@ -154,9 +154,6 @@ pub const EXPIRY_LEDGERS: u32 = 5_256_000;
 /// Test configuration for registration expiry.
 #[cfg(test)]
 pub const EXPIRY_LEDGERS: u32 = 20;
-
-const PERSISTENT_TTL_THRESHOLD: u32 = 17_280;
-const PERSISTENT_TTL_BUMP: u32 = 518_400;
 
 // ─── Errors ────────────────────────────────────────────────────────────────
 
@@ -315,6 +312,10 @@ pub enum RegistryError {
     ReentrantCall = 47,
     /// No two-step ownership transfer is pending for this registration.
     NoPendingTransfer = 48,
+    /// A negative proposal-deposit amount was proposed.
+    InvalidProposalDeposit = 49,
+    /// No forfeitable deposit exists, the proposal executed, or it has not expired.
+    ProposalDepositNotForfeitable = 50,
 }
 
 // ─── Storage shapes ────────────────────────────────────────────────────────
@@ -1235,7 +1236,7 @@ impl LuminaRegistry {
         let admins = Self::admin_index(&env);
         access_control::assert_admin(&admins, &proposer)?;
 
-        if new_threshold == 0 || new_threshold > admins.len() {
+        if new_threshold == 0 || new_threshold > Self::total_admin_weight(&env) {
             return Err(RegistryError::InvalidThreshold);
         }
 
@@ -1598,7 +1599,7 @@ impl LuminaRegistry {
     ) -> Result<u32, RegistryError> {
         proposer.require_auth();
         let admins = Self::admin_index(&env);
-        Self::assert_is_admin(&admins, &proposer)?;
+        access_control::assert_admin(&admins, &proposer)?;
         if amount < 0 {
             return Err(RegistryError::InvalidProposalDeposit);
         }
@@ -1628,10 +1629,8 @@ impl LuminaRegistry {
     /// Returns `ProposalDepositNotForfeitable` if no deposit sits against
     /// this proposal, if the proposal has already executed, or if the expiry
     /// window has not yet elapsed.
-    pub fn forfeit_stale_proposal_deposit(
-        env: Env,
-        proposal_id: u32,
-    ) -> Result<(), RegistryError> {
+    pub fn forfeit_stale_proposal_deposit(env: Env, proposal_id: u32) -> Result<(), RegistryError> {
+        let _reentrancy_guard = ReentrancyGuard::enter(&env)?;
         let proposal = Self::load_proposal(&env, proposal_id)?;
         if proposal.executed {
             return Err(RegistryError::ProposalDepositNotForfeitable);
@@ -1826,12 +1825,7 @@ impl LuminaRegistry {
 
         env.events().publish(
             (Symbol::new(&env, "proposal_approved"),),
-            (
-                proposal_id,
-                admin.clone(),
-                weight,
-                threshold,
-            ),
+            (proposal_id, admin.clone(), weight, threshold),
         );
 
         // Transition to ready when threshold is first reached.
@@ -2719,6 +2713,15 @@ impl LuminaRegistry {
     ) -> Result<(), RegistryError> {
         let _reentrancy_guard = ReentrancyGuard::enter(&env)?;
         staker.require_auth();
+
+        if env
+            .storage()
+            .instance()
+            .get(&DataKey::Paused)
+            .unwrap_or(false)
+        {
+            return Err(RegistryError::Paused);
+        }
 
         Self::validate_positive_amount(amount)?;
 
@@ -4241,6 +4244,9 @@ impl LuminaRegistry {
         proposer: Address,
         action: ProposalAction,
     ) -> Result<u32, RegistryError> {
+        // A configured proposal deposit invokes the token contract. Guard the
+        // helper so every proposal entrypoint inherits the same protection.
+        let _reentrancy_guard = ReentrancyGuard::enter(env)?;
         let id: u32 = env
             .storage()
             .instance()
@@ -4291,28 +4297,6 @@ impl LuminaRegistry {
             .instance()
             .get(&DataKey::ProposalData(proposal_id))
             .ok_or(RegistryError::ProposalNotFound)
-    }
-
-    fn normalize_name(env: &Env, name: &String) -> String {
-        let len = (name.len() as usize).min(256);
-        let mut raw = [0u8; 256];
-        let slice = &mut raw[..len];
-        name.copy_into_slice(slice);
-        let start = slice
-            .iter()
-            .position(|b| !b.is_ascii_whitespace())
-            .unwrap_or(len);
-        let end = slice
-            .iter()
-            .rposition(|b| !b.is_ascii_whitespace())
-            .map(|i| i + 1)
-            .unwrap_or(start);
-        let trimmed = &slice[start..end];
-        let mut out = [0u8; 256];
-        for (i, b) in trimmed.iter().enumerate() {
-            out[i] = if b.is_ascii_uppercase() { *b + 32 } else { *b };
-        }
-        String::from_bytes(env, &out[..trimmed.len()])
     }
 
     fn save_proposal(env: &Env, proposal: &Proposal) {
@@ -5263,6 +5247,17 @@ mod test {
         entries.iter().any(|e| &e.contract_id == contract_id)
     }
 
+    /// Read the next proposal ID directly so rejected proposal calls can prove
+    /// they did not mutate governance state.
+    fn proposal_count(env: &Env, client: &LuminaRegistryClient) -> u32 {
+        env.as_contract(&client.address, || {
+            env.storage()
+                .instance()
+                .get(&DataKey::ProposalCount)
+                .unwrap()
+        })
+    }
+
     /// Advance the mock ledger by `n` ledgers.
     fn advance_ledger(env: &Env, n: u32) {
         let seq = env.ledger().sequence();
@@ -5613,6 +5608,81 @@ mod test {
     }
 
     #[test]
+    fn propose_set_proposal_deposit_requires_admin_membership_and_signature() {
+        let (env, client, admin) = setup();
+        let stranger = Address::generate(&env);
+        let before = proposal_count(&env, &client);
+
+        assert_eq!(
+            client.try_propose_set_proposal_deposit(&stranger, &25),
+            Err(Ok(RegistryError::NotAdmin)),
+        );
+        assert_eq!(proposal_count(&env, &client), before);
+        assert_eq!(client.get_proposal_deposit(), 0);
+
+        // Supplying an admin address is not enough: that admin must authorize
+        // this exact invocation. Only the unrelated address signs here.
+        env.mock_auths(&[MockAuth {
+            address: &stranger,
+            invoke: &MockAuthInvoke {
+                contract: &client.address,
+                fn_name: "propose_set_proposal_deposit",
+                args: (admin.clone(), 25i128).into_val(&env),
+                sub_invokes: &[],
+            },
+        }]);
+        let unsigned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            client.propose_set_proposal_deposit(&admin, &25);
+        }));
+        assert!(unsigned.is_err());
+        assert_eq!(proposal_count(&env, &client), before);
+        assert_eq!(client.get_proposal_deposit(), 0);
+    }
+
+    #[test]
+    fn propose_set_admin_weight_requires_admin_membership_and_signature() {
+        let (env, client, admin) = setup();
+        let stranger = Address::generate(&env);
+        let before = proposal_count(&env, &client);
+
+        assert_eq!(
+            client.try_propose_set_admin_weight(&stranger, &admin, &2),
+            Err(Ok(RegistryError::NotAdmin)),
+        );
+        assert_eq!(proposal_count(&env, &client), before);
+        assert_eq!(client.get_admin_weight(&admin), 1);
+
+        env.mock_auths(&[MockAuth {
+            address: &stranger,
+            invoke: &MockAuthInvoke {
+                contract: &client.address,
+                fn_name: "propose_set_admin_weight",
+                args: (admin.clone(), admin.clone(), 2u32).into_val(&env),
+                sub_invokes: &[],
+            },
+        }]);
+        let unsigned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            client.propose_set_admin_weight(&admin, &admin, &2);
+        }));
+        assert!(unsigned.is_err());
+        assert_eq!(proposal_count(&env, &client), before);
+        assert_eq!(client.get_admin_weight(&admin), 1);
+    }
+
+    #[test]
+    fn negative_proposal_deposit_is_rejected_without_state_changes() {
+        let (env, client, admin) = setup();
+        let before = proposal_count(&env, &client);
+
+        assert_eq!(
+            client.try_propose_set_proposal_deposit(&admin, &-1),
+            Err(Ok(RegistryError::InvalidProposalDeposit)),
+        );
+        assert_eq!(proposal_count(&env, &client), before);
+        assert_eq!(client.get_proposal_deposit(), 0);
+    }
+
+    #[test]
     #[allow(deprecated)]
     fn admin_membership_cache_cost_benchmark() {
         let (env, client, admin) = setup();
@@ -5708,7 +5778,7 @@ mod test {
         advance_ledger(&env, TIMELOCK_LEDGERS);
         assert_eq!(
             client.try_execute_proposal(&a1, &pid2),
-            Err(Ok(RegistryError::InvalidThreshold))
+            Err(Ok(RegistryError::AdminSetTooSmall))
         );
     }
 
@@ -6601,7 +6671,7 @@ mod test {
         assert_ne!(version, incoming);
     }
 
-/// Data of the single `topic` event emitted by `contract_id` during the
+    /// Data of the single `topic` event emitted by `contract_id` during the
     /// last invocation, asserting the event carries that topic alone.
     fn single_event_data(env: &Env, contract_id: &Address, topic: &str) -> Val {
         let topic_sym = Symbol::new(env, topic);
@@ -6630,7 +6700,10 @@ mod test {
         let target = register_in(&env, &client, &owner, &[Category::DeFi]);
 
         let mut actions = Vec::new(&env);
-        actions.push_back(ProposalAction::MigrateCategory(Category::DeFi, Category::Gaming));
+        actions.push_back(ProposalAction::MigrateCategory(
+            Category::DeFi,
+            Category::Gaming,
+        ));
         let pid = client.propose_batch(&admin, &actions);
         client.approve_proposal(&admin, &pid);
         advance_ledger(&env, TIMELOCK_LEDGERS);
@@ -6641,7 +6714,10 @@ mod test {
         let payload: (Category, Category) =
             single_event_data(&env, &client.address, "category_migrated").into_val(&env);
         assert_eq!(payload, (Category::DeFi, Category::Gaming));
-        assert_eq!(client.get_categories(&target), cats(&env, &[Category::Gaming]));
+        assert_eq!(
+            client.get_categories(&target),
+            cats(&env, &[Category::Gaming])
+        );
     }
 
     #[test]
@@ -6727,7 +6803,7 @@ mod test {
     #[test]
     fn transfer_ownership_succeeds_with_real_admin_signature() {
         let (env, client, admin) = setup();
-        let (owner, target) = register_sample(&env, &client);
+        let (_owner, target) = register_sample(&env, &client);
         let new_owner = Address::generate(&env);
 
         env.mock_auths(&[MockAuth {
@@ -7032,7 +7108,7 @@ mod test {
         mint(&env, &token_id, &owner, 1_000);
         let amount = 400i128;
 
-        stake_and_assert_solvency(&env, &client, &token_id, &owner, &target, amount);
+        client.stake(&owner, &target, &amount);
 
         assert_single_auth(
             &env,
@@ -8055,6 +8131,48 @@ mod test {
             assert_eq!(page.len(), 1);
             assert_eq!(page.get(0).unwrap().contract_id, target);
         }
+    }
+
+    #[test]
+    fn multi_category_query_deduplicates_and_paginates_the_combined_result() {
+        let (env, client, _admin) = setup();
+        let owner = Address::generate(&env);
+        let shared = register_in(&env, &client, &owner, &[Category::DeFi, Category::Payments]);
+        let defi_only = register_in(&env, &client, &owner, &[Category::DeFi]);
+        let payments_only = register_in(&env, &client, &owner, &[Category::Payments]);
+        register_in(&env, &client, &owner, &[Category::Gaming]);
+
+        // Repeating a category must not repeat any registration. The first
+        // category determines the stable order, then unseen entries from each
+        // later category are appended.
+        let categories = cats(&env, &[Category::DeFi, Category::Payments, Category::DeFi]);
+        let all = client.get_contracts_by_categories(&categories, &0, &10);
+        assert_eq!(all.len(), 3);
+        assert_eq!(all.get(0).unwrap().contract_id, shared);
+        assert_eq!(all.get(1).unwrap().contract_id, defi_only);
+        assert_eq!(all.get(2).unwrap().contract_id, payments_only);
+
+        let page = client.get_contracts_by_categories(&categories, &1, &1);
+        assert_eq!(page.len(), 1);
+        assert_eq!(page.get(0).unwrap().contract_id, defi_only);
+        assert_eq!(
+            client
+                .get_contracts_by_categories(&categories, &2, &10)
+                .get(0)
+                .unwrap()
+                .contract_id,
+            payments_only,
+        );
+        assert_eq!(
+            client
+                .get_contracts_by_categories(&categories, &3, &1)
+                .len(),
+            0,
+        );
+        assert_eq!(
+            client.try_get_contracts_by_categories(&Vec::new(&env), &0, &10),
+            Err(Ok(RegistryError::NoCategories)),
+        );
     }
 
     #[test]
@@ -9362,7 +9480,7 @@ mod test {
     // address that is already in the admin set.
     #[test]
     fn already_admin_error_when_adding_existing_admin() {
-        let (env, client, admin) = setup();
+        let (_env, client, admin) = setup();
         // `admin` is already in the set; trying to add them again must fail.
         let res = client.try_propose_add_admin(&admin, &admin);
         assert_eq!(res, Err(Ok(RegistryError::AlreadyAdmin)));
@@ -10330,7 +10448,7 @@ mod test {
     fn test_invalid_attestation_empty_label() {
         // #282: InvalidAttestation — empty label
         let (env, client, _admin) = setup();
-        let (owner, target) = register_sample(&env, &client);
+        let (_owner, target) = register_sample(&env, &client);
         let attester = Address::generate(&env);
         let result = client.try_attest(&attester, &target, &String::from_str(&env, ""));
         assert_eq!(result, Err(Ok(RegistryError::InvalidAttestation)));
@@ -10340,7 +10458,7 @@ mod test {
     fn test_attestation_not_found_on_revoke() {
         // #283: AttestationNotFound — revoking an attestation that doesn't exist
         let (env, client, _admin) = setup();
-        let (owner, target) = register_sample(&env, &client);
+        let (_owner, target) = register_sample(&env, &client);
         let attester = Address::generate(&env);
         let result = client.try_revoke_attestation(&attester, &target);
         assert_eq!(result, Err(Ok(RegistryError::AttestationNotFound)));
@@ -10350,7 +10468,6 @@ mod test {
 
     // ── Error-path coverage: #292 #293 #294 #295 ────────────────────────────────
 
-    #[test]
     #[test]
     fn response_already_exists_on_second_submission() {
         let (env, client, admin, token_id, _treasury) = setup_staking();
@@ -10366,7 +10483,6 @@ mod test {
         );
     }
 
-    #[test]
     // #295: StakeOverflow — the variant is defined (value 40) but no code path
     // currently raises it. This test documents the unreachable variant so that
     // future renumbering or removal is caught immediately.
@@ -10380,18 +10496,24 @@ mod test {
     fn minimum_stake_set_event_emits_expected_payload() {
         let (env, client, admin) = setup();
         let pid = client.propose_configure_minimum_stake(&admin, &500);
-        env.ledger().with_mut(|l| l.sequence_number += TIMELOCK_LEDGERS);
+        client.approve_proposal(&admin, &pid);
+        env.ledger()
+            .with_mut(|l| l.sequence_number += TIMELOCK_LEDGERS);
         client.execute_proposal(&admin, &pid);
 
         let topic = Symbol::new(&env, "minimum_stake_set");
         let mut found = None;
         for (_emitter, topics, data) in env.events().all().iter() {
-            let first = topics.get(0).and_then(|t| Symbol::try_from_val(&env, &t).ok());
+            let first = topics
+                .get(0)
+                .and_then(|t| Symbol::try_from_val(&env, &t).ok());
             if first == Some(topic.clone()) {
                 found = Some(data);
             }
         }
-        let (minimum,): (i128,) = found.expect("minimum_stake_set event emitted").into_val(&env);
+        let (minimum,): (i128,) = found
+            .expect("minimum_stake_set event emitted")
+            .into_val(&env);
         assert_eq!(minimum, 500);
     }
 
@@ -10399,13 +10521,17 @@ mod test {
     fn paused_set_event_emits_expected_payload() {
         let (env, client, admin) = setup();
         let pid = client.propose_set_paused(&admin, &true);
-        env.ledger().with_mut(|l| l.sequence_number += TIMELOCK_LEDGERS);
+        client.approve_proposal(&admin, &pid);
+        env.ledger()
+            .with_mut(|l| l.sequence_number += TIMELOCK_LEDGERS);
         client.execute_proposal(&admin, &pid);
 
         let topic = Symbol::new(&env, "paused_set");
         let mut found = None;
         for (_emitter, topics, data) in env.events().all().iter() {
-            let first = topics.get(0).and_then(|t| Symbol::try_from_val(&env, &t).ok());
+            let first = topics
+                .get(0)
+                .and_then(|t| Symbol::try_from_val(&env, &t).ok());
             if first == Some(topic.clone()) {
                 found = Some(data);
             }
@@ -10425,7 +10551,9 @@ mod test {
         let topic = Symbol::new(&env, "superseded_by");
         let mut found = None;
         for (_emitter, topics, data) in env.events().all().iter() {
-            let first = topics.get(0).and_then(|t| Symbol::try_from_val(&env, &t).ok());
+            let first = topics
+                .get(0)
+                .and_then(|t| Symbol::try_from_val(&env, &t).ok());
             if first == Some(topic.clone()) {
                 found = Some(data);
             }

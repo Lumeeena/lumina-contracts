@@ -1,3 +1,6 @@
+// Copyright (c) Lumina contributors
+// SPDX-License-Identifier: MIT
+
 use soroban_sdk::{Address, Env, Vec};
 
 use crate::{DataKey, RegistryError};
