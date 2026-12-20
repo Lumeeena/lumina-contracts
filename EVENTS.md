@@ -28,8 +28,8 @@ Events are the integration surface for downstream consumers, serving as the inte
 | `ownership_transfer_canceled` | `(contract_id: Address, owner: Address)` | When the owner withdraws a pending offer. | History | `ownership_transfer_proposed_and_canceled_events_are_emitted` |
 | `ownership_transferred`| `(contract_id: Address, previous_owner: Address, new_owner: Address)` | When the contract's ownership is transferred to a new address. | History | `ownership_transfer_preserves_stake_and_verification` |
 | `stake_deposited` | `(contract_id: Address, owner: Address, amount: i128, total_staked: i128)` | When the owner deposits tokens to top up their stake. | History | `stake_tops_up_an_existing_stake` |
-| `stake_withdrawn` | `(contract_id: Address, owner: Address, total_staked: i128)` | When the owner withdraws their staked tokens after deactivation. | History | `withdraw_returns_the_full_stake_once_the_owner_has_deactivated` |
-| `stake_slashed` | `(contract_id: Address, amount: i128, reason: String, treasury: Address, treasury_amount: i128, staker_pool_amount: i128)` | When governance slashes a contract's stake for a violation. The amount is split between the treasury and the staker reward pool according to the governance-set slash split. | History | `slash_splits_between_treasury_and_staker_pool` |
+| `stake_withdrawn` | `(contract_id: Address, owner: Address, total_staked: i128)` | When the owner withdraws their staked tokens after deactivation. | History | `stake_withdrawn_emits_expected_payload` |
+| `stake_slashed` | `(contract_id: Address, amount: i128, reason: String, treasury: Address)` | When governance slashes a contract's stake for a violation. | History | `stake_slashed_emits_expected_payload` |
 | `slash_split_configured` | `(treasury_bps: u32, staker_bps: u32)` | When governance changes the split of slashed funds between the treasury and the staker reward pool. | History | `slash_split_can_be_changed_by_treasury_bps` |
 | `reward_claimed` | `(staker: Address, amount: i128, pool_remaining: i128)` | When a staker claims their share of the staker reward pool. | History | `staker_can_claim_a_share_of_a_slash` |
 | `verification_set` | `(contract_id: Address, verified: bool)` | When governance grants or revokes verified status for a contract. | History | `governance_can_attest_and_later_revoke_verification` |
@@ -44,6 +44,7 @@ Events are the integration surface for downstream consumers, serving as the inte
 | `owner_allowlisted` | `(owner: Address, allowed: bool)` | When governance adds or removes an owner from the allowlist. | | `owner_can_be_added_to_allowlist` |
 | `registration_rate_limit_changed` | `(limit: u32, window: u32)` | When governance updates the rate limit parameters. | | `registration_rate_limit_can_be_changed` |
 | `registration_fee_set` | `(fee: i128,)` | When governance sets a flat fee for new registrations. | | `registration_fee_can_be_set` |
+| `treasury_withdrawn` | `(amount: i128,)` | When governance executes a treasury withdrawal proposal. | History | `treasury_withdrawn_emits_expected_payload` |
 
 ## Slash Economics
 
