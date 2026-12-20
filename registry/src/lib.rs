@@ -3443,6 +3443,17 @@ impl LuminaRegistry {
         env.ledger().sequence() <= expiry
     }
 
+    /// Check whether a contract has a live persistent registration entry.
+    ///
+    /// `contract_id` is the address whose `Contract(Address)` entry is checked.
+    /// The check does not inspect the entry's `active` flag or expiry ledger,
+    /// so deactivated and expired registrations continue to return `true` while
+    /// their persistent entry still exists.
+    ///
+    /// Returns `true` when the registration entry exists, or `false` if it has
+    /// been deregistered or is no longer available from persistent storage.
+    /// This is a tolerant view entrypoint: it returns a boolean and has no
+    /// `RegistryError` return.
     pub fn is_registered(env: Env, contract_id: Address) -> bool {
         let key = DataKey::Contract(contract_id);
         let exists = env.storage().persistent().has(&key);
