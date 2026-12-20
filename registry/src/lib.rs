@@ -3150,6 +3150,13 @@ impl LuminaRegistry {
         Ok(page)
     }
 
+    /// Return the configured staking token and treasury addresses.
+    ///
+    /// This view returns `StakingNotConfigured` until governance has executed
+    /// a `propose_configure_staking` proposal. Once configured, the first
+    /// tuple element is the SEP-41 token used for staking and the second is
+    /// the treasury that receives proposal deposits and other registry funds.
+    /// The view takes no arguments and does not require authorization.
     pub fn get_staking_config(env: Env) -> Result<(Address, Address), RegistryError> {
         Self::staking_config(&env)
     }
