@@ -24,7 +24,9 @@
 //! | governance (`propose_*`, `approve_proposal`, `execute_proposal`) | allowed | Otherwise a pause would have no exit path (#475). |
 //! | maintenance (`prune_category`, `prune_all_contracts`, `forfeit_stale_proposal_deposit`) | allowed | Permissionless cleanup that keeps working during an incident (#475). |
 
-use lumina_registry::{Category, LuminaRegistry, LuminaRegistryClient, RegistryError, TIMELOCK_LEDGERS};
+use lumina_registry::{
+    Category, LuminaRegistry, LuminaRegistryClient, RegistryError, TIMELOCK_LEDGERS,
+};
 use soroban_sdk::{
     testutils::{Address as _, Ledger},
     Address, Env, String, Vec,
