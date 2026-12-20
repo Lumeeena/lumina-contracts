@@ -47,7 +47,8 @@ fn setup() -> (Env, LuminaRegistryClient<'static>, Address) {
 }
 
 fn advance(env: &Env, ledgers: u32) {
-    env.ledger().set_sequence_number(env.ledger().sequence() + ledgers);
+    env.ledger()
+        .set_sequence_number(env.ledger().sequence() + ledgers);
 }
 
 fn execute(env: &Env, client: &LuminaRegistryClient, admin: &Address, proposal: u32) {
