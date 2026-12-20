@@ -189,7 +189,7 @@ fn load_spec() -> Spec {
 /// table is the third written-down artifact, and
 /// `the_published_trait_declares_exactly_this_surface` checks the two against
 /// each other.
-const READ_ONLY_SURFACE: [(&str, &str, &str); 35] = [
+const READ_ONLY_SURFACE: [(&str, &str, &str); 36] = [
     ("get_version", "", "U32"),
     ("get_admin", "", "Result<Address, RegistryError>"),
     ("get_admins", "", "Result<Vec<Address>, RegistryError>"),
@@ -293,6 +293,7 @@ const READ_ONLY_SURFACE: [(&str, &str, &str); 35] = [
         "owner: Address, cursor: Option<Address>, limit: U32",
         "Vec<ContractEntry>",
     ),
+    ("get_proposal_deposit", "", "I128"),
 ];
 
 /// The signature a spec entry must have, spelled the way `load_spec` spells it.
@@ -529,7 +530,7 @@ fn interface_types_match_the_registry() {
     assert_struct(
         &spec,
         "ContractProfile",
-        "{entry: ContractEntry, reputation: Reputation, superseded_by: Option<Address>}",
+        "{entry: ContractEntry, metadata_uri: Option<String>, registered_at_ts: U64, reputation: Reputation, superseded_by: Option<Address>}",
     );
     assert_struct(
         &spec,
@@ -565,7 +566,7 @@ fn interface_types_match_the_registry() {
     assert_struct(
         &spec,
         "Proposal",
-        "{action: ProposalAction, approvals: Vec<Address>, executed: Bool, id: U32, \
+        "{action: ProposalAction, approvals: Vec<Address>, executed: Bool, executor: Option<Address>, id: U32, \
          proposer: Address, ready_at: U32}",
     );
 
@@ -585,7 +586,9 @@ fn interface_types_match_the_registry() {
          ChangeThreshold(U32),ConfigureStaking(Address,Address),SetVerified(Address,Bool),\
          Slash(Address,I128,String),SetAllowlistEnabled(Bool),SetAllowlisted(Address,Bool),\
          ConfigureRegistrationRateLimit(U32,U32),SetRegistrationFee(I128),\
-         ConfigureMinimumStake(I128),WithdrawFromTreasury(I128)",
+         ConfigureMinimumStake(I128),WithdrawFromTreasury(I128),MigrateCategory(Category,Category),\
+         SetPaused(Bool),SetProposalDeposit(I128),SetAdminWeight(Address,U32),\
+         Batch(Vec<ProposalAction>)",
     );
 }
 
@@ -658,6 +661,54 @@ fn interface_error_codes_match_the_registry() {
         (
             RegistryError::OverlappingAddress as u32,
             "OverlappingAddress",
+        ),
+        (RegistryError::AdminSetTooSmall as u32, "AdminSetTooSmall"),
+        (RegistryError::AlreadyAdmin as u32, "AlreadyAdmin"),
+        (RegistryError::AdminNotFound as u32, "AdminNotFound"),
+        (
+            RegistryError::ThresholdAlreadySet as u32,
+            "ThresholdAlreadySet",
+        ),
+        (RegistryError::AlreadyVerified as u32, "AlreadyVerified"),
+        (
+            RegistryError::StakingAlreadyConfigured as u32,
+            "StakingAlreadyConfigured",
+        ),
+        (RegistryError::InvalidInput as u32, "InvalidInput"),
+        (RegistryError::SlashNotFound as u32, "SlashNotFound"),
+        (
+            RegistryError::ResponseAlreadyExists as u32,
+            "ResponseAlreadyExists",
+        ),
+        (
+            RegistryError::ContractBalanceInsufficient as u32,
+            "ContractBalanceInsufficient",
+        ),
+        (RegistryError::StakeOverflow as u32, "StakeOverflow"),
+        (RegistryError::InvalidUri as u32, "InvalidUri"),
+        (RegistryError::InvalidBatchSize as u32, "InvalidBatchSize"),
+        (RegistryError::NestedBatch as u32, "NestedBatch"),
+        (
+            RegistryError::SelfRegistration as u32,
+            "SelfRegistration",
+        ),
+        (RegistryError::Paused as u32, "Paused"),
+        (
+            RegistryError::InvalidAdminWeight as u32,
+            "InvalidAdminWeight",
+        ),
+        (RegistryError::ReentrantCall as u32, "ReentrantCall"),
+        (
+            RegistryError::NoPendingTransfer as u32,
+            "NoPendingTransfer",
+        ),
+        (
+            RegistryError::InvalidProposalDeposit as u32,
+            "InvalidProposalDeposit",
+        ),
+        (
+            RegistryError::ProposalDepositNotForfeitable as u32,
+            "ProposalDepositNotForfeitable",
         ),
     ];
 

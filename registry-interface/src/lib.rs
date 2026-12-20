@@ -234,6 +234,9 @@ pub trait RegistryInterface {
     /// The per-registration fee. Zero means registration is free.
     fn get_registration_fee(env: Env) -> i128;
 
+    /// The deposit required to open a governance proposal; zero disables it.
+    fn get_proposal_deposit(env: Env) -> i128;
+
 /// The stake a registration has to hold to stay listed. Zero means the
     /// threshold is not open — nothing is refused for being under-staked.
     fn get_minimum_stake(env: Env) -> i128;
@@ -481,11 +484,29 @@ pub enum RegistryError {
     ContractBalanceInsufficient = 39,
     /// The stake arithmetic would overflow i128.
     StakeOverflow = 40,
+    /// Off-chain metadata URI is invalid or exceeds max length.
+    InvalidUri = 41,
+    /// A proposal batch is empty or oversized.
+    InvalidBatchSize = 42,
+    /// An action inside a proposal batch is itself a batch.
+    NestedBatch = 43,
+    /// A registration cannot point at the registry's own address.
+    SelfRegistration = 44,
     /// Registry is paused.
     Paused = 45,
+    /// The proposed admin weight is zero — remove the admin instead.
+    InvalidAdminWeight = 46,
     /// A reentrant call entered a guarded external-call entrypoint while
     /// another external call was already in progress.
     ReentrantCall = 47,
+    /// No two-step ownership transfer is pending for this registration.
+    NoPendingTransfer = 48,
+    /// A negative proposal-deposit amount was proposed.
+    InvalidProposalDeposit = 49,
+    /// A proposal deposit cannot be forfeited: none was paid for this
+    /// proposal, the proposal has executed, or the expiry window has not
+    /// yet elapsed.
+    ProposalDepositNotForfeitable = 50,
 }
 
 /// Byte-compatible with `lumina_registry::Category`.
@@ -644,6 +665,8 @@ pub struct Proposal {
     pub ready_at: u32,
     /// Whether the proposal has already been executed.
     pub executed: bool,
+    /// The address that executed this proposal, if it has been executed.
+    pub executor: Option<Address>,
 }
 
 /// Byte-compatible with `lumina_registry::ProposalAction`.
@@ -682,6 +705,12 @@ pub enum ProposalAction {
     MigrateCategory(Category, Category),
     /// Enable or disable the global pause for the registry.
     SetPaused(bool),
+    /// Set the deposit required to open a new proposal; zero disables it.
+    SetProposalDeposit(i128),
+    /// Set the voting weight of `admin` to `weight`.
+    SetAdminWeight(Address, u32),
+    /// Execute actions in order in one transaction.
+    Batch(Vec<ProposalAction>),
 }
 
 /// Number of ledgers a proposal of a given action must wait before execution.
