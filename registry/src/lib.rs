@@ -3185,6 +3185,21 @@ impl LuminaRegistry {
         Self::stake_of(&env, &contract_id)
     }
 
+    /// Returns whether governance has verified the registration at `contract_id`.
+    ///
+    /// This is a governance-controlled status, independent of third-party
+    /// attestations. Returns `false` for an unregistered address or a
+    /// registration that is not verified.
+    ///
+    /// Takes no authorization and returns no errors.
+    ///
+    /// # Arguments
+    ///
+    /// * `contract_id` - The contract address to check.
+    ///
+    /// # Returns
+    ///
+    /// `true` if the registration is verified; otherwise `false`.
     pub fn is_verified(env: Env, contract_id: Address) -> bool {
         Self::verified_of(&env, &contract_id)
     }
