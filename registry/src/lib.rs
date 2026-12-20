@@ -6601,6 +6601,99 @@ mod test {
         assert_ne!(version, incoming);
     }
 
+/// Data of the single `topic` event emitted by `contract_id` during the
+    /// last invocation, asserting the event carries that topic alone.
+    fn single_event_data(env: &Env, contract_id: &Address, topic: &str) -> Val {
+        let topic_sym = Symbol::new(env, topic);
+        let mut found: Vec<Val> = Vec::new(env);
+        for (emitter, topics, data) in env.events().all().iter() {
+            let first = topics
+                .get(0)
+                .and_then(|t| Symbol::try_from_val(env, &t).ok());
+            if &emitter == contract_id && first == Some(topic_sym.clone()) {
+                assert_eq!(topics.len(), 1, "expected {topic} to be the only topic");
+                found.push_back(data);
+            }
+        }
+        assert_eq!(found.len(), 1, "expected exactly one {topic} event");
+        found.get(0).unwrap()
+    }
+
+    // The indexer decodes event payloads by position, so each test below
+    // decodes the full payload tuple and compares it in order: reordering
+    // or dropping a field fails the comparison or the decode.
+
+    #[test]
+    fn category_migrated_event_payload_is_source_then_target() {
+        let (env, client, admin) = setup();
+        let owner = Address::generate(&env);
+        let target = register_in(&env, &client, &owner, &[Category::DeFi]);
+
+        let mut actions = Vec::new(&env);
+        actions.push_back(ProposalAction::MigrateCategory(Category::DeFi, Category::Gaming));
+        let pid = client.propose_batch(&admin, &actions);
+        client.approve_proposal(&admin, &pid);
+        advance_ledger(&env, TIMELOCK_LEDGERS);
+        client.execute_proposal(&admin, &pid);
+
+        // Read the event before any further call: `events().all()` only
+        // covers the most recent invocation.
+        let payload: (Category, Category) =
+            single_event_data(&env, &client.address, "category_migrated").into_val(&env);
+        assert_eq!(payload, (Category::DeFi, Category::Gaming));
+        assert_eq!(client.get_categories(&target), cats(&env, &[Category::Gaming]));
+    }
+
+    #[test]
+    fn contract_expired_event_payload_is_contract_owner_previous_expiry() {
+        let (env, client, _admin) = setup();
+        let registered_at = env.ledger().sequence();
+        let (owner, target) = register_sample(&env, &client);
+        let previous_expiry = registered_at + EXPIRY_LEDGERS;
+
+        // One ledger past the expiry, so `renew` reports the lapse first.
+        advance_ledger(&env, EXPIRY_LEDGERS + 1);
+        client.renew(&owner, &target);
+
+        let payload: (Address, Address, u32) =
+            single_event_data(&env, &client.address, "contract_expired").into_val(&env);
+        assert_eq!(payload, (target, owner, previous_expiry));
+    }
+
+    #[test]
+    fn contract_renewed_event_payload_is_contract_owner_new_expiry() {
+        let (env, client, _admin) = setup();
+        let registered_at = env.ledger().sequence();
+        let (owner, target) = register_sample(&env, &client);
+
+        // Renewing early extends the current expiry, so the new expiry is
+        // two periods after registration, not one period after this call.
+        advance_ledger(&env, 5);
+        client.renew(&owner, &target);
+
+        let payload: (Address, Address, u32) =
+            single_event_data(&env, &client.address, "contract_renewed").into_val(&env);
+        assert_eq!(payload, (target, owner, registered_at + 2 * EXPIRY_LEDGERS));
+    }
+
+    #[test]
+    fn metadata_uri_updated_event_payload_is_contract_then_owner() {
+        let (env, client, _admin) = setup();
+        let (owner, target) = register_sample(&env, &client);
+
+        client.update_metadata_uri(
+            &owner,
+            &target,
+            &Some(String::from_str(&env, "ipfs://example-metadata")),
+        );
+
+        // The published payload is `(contract_id, owner)`; the URI itself
+        // is not part of the event.
+        let payload: (Address, Address) =
+            single_event_data(&env, &client.address, "metadata_uri_updated").into_val(&env);
+        assert_eq!(payload, (target, owner));
+    }
+
     #[test]
     fn register_contract_populates_owner_index() {
         let (env, client, _admin) = setup();
