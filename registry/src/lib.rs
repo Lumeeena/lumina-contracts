@@ -10449,62 +10449,75 @@ mod test {
     }
 
     #[test]
-    fn minimum_stake_set_event_emits_expected_payload() {
-        let (env, client, admin) = setup();
-        let pid = client.propose_configure_minimum_stake(&admin, &500);
-        env.ledger().with_mut(|l| l.sequence_number += TIMELOCK_LEDGERS);
+    fn treasury_withdrawn_emits_expected_payload() {
+        let (env, client, admin, token_id, treasury) = setup_staking();
+        let sac = token::StellarAssetClient::new(&env, &token_id);
+        sac.mint(&treasury, &500);
+
+        let pid = client.propose_withdraw_from_treasury(&admin, &250);
+        client.approve_proposal(&admin, &pid);
+        advance_ledger(&env, TIMELOCK_LEDGERS);
         client.execute_proposal(&admin, &pid);
 
-        let topic = Symbol::new(&env, "minimum_stake_set");
-        let mut found = None;
-        for (_emitter, topics, data) in env.events().all().iter() {
-            let first = topics.get(0).and_then(|t| Symbol::try_from_val(&env, &t).ok());
-            if first == Some(topic.clone()) {
-                found = Some(data);
-            }
-        }
-        let (minimum,): (i128,) = found.expect("minimum_stake_set event emitted").into_val(&env);
-        assert_eq!(minimum, 500);
+        let topic = Symbol::new(&env, "treasury_withdrawn");
+        let found = env.events().all().iter().find(|(emitter, topics, _)| {
+            emitter == &client.address
+                && topics.get(0).and_then(|t| Symbol::try_from_val(&env, &t).ok())
+                    == Some(topic.clone())
+        });
+        let (_, _, data) = found.expect("treasury_withdrawn event must be emitted");
+        let (amount,): (i128,) = data.into_val(&env);
+        assert_eq!(amount, 250);
     }
 
     #[test]
-    fn paused_set_event_emits_expected_payload() {
-        let (env, client, admin) = setup();
-        let pid = client.propose_set_paused(&admin, &true);
-        env.ledger().with_mut(|l| l.sequence_number += TIMELOCK_LEDGERS);
-        client.execute_proposal(&admin, &pid);
+    fn stake_withdrawn_emits_expected_payload() {
+        let (env, client, _admin, token_id, _treasury) = setup_staking();
+        let (owner, target) = register_and_stake(&env, &client, &token_id, 600);
+        client.deactivate(&owner, &target);
+        client.withdraw_stake(&owner, &target);
 
-        let topic = Symbol::new(&env, "paused_set");
-        let mut found = None;
-        for (_emitter, topics, data) in env.events().all().iter() {
-            let first = topics.get(0).and_then(|t| Symbol::try_from_val(&env, &t).ok());
-            if first == Some(topic.clone()) {
-                found = Some(data);
-            }
-        }
-        let (paused,): (bool,) = found.expect("paused_set event emitted").into_val(&env);
-        assert!(paused);
+        let topic = Symbol::new(&env, "stake_withdrawn");
+        let found = env.events().all().iter().find(|(emitter, topics, _)| {
+            emitter == &client.address
+                && topics.get(0).and_then(|t| Symbol::try_from_val(&env, &t).ok())
+                    == Some(topic.clone())
+        });
+        let (_, _, data) = found.expect("stake_withdrawn event must be emitted");
+        let (contract_id, staker, amount): (Address, Address, i128) = data.into_val(&env);
+        assert_eq!(contract_id, target);
+        assert_eq!(staker, owner);
+        assert_eq!(amount, 600);
     }
 
     #[test]
-    fn superseded_by_event_emits_expected_payload() {
-        let (env, client, _admin) = setup();
-        let (owner, old) = register_sample(&env, &client);
-        let new_contract = register_for(&env, &client, &owner);
+    fn stake_slashed_emits_expected_payload() {
+        let (env, client, admin, token_id, treasury) = setup_staking();
+        let (_owner, target) = register_and_stake(&env, &client, &token_id, 1_000);
+        let reason = String::from_str(&env, "policy violation");
 
-        client.set_superseded_by(&owner, &old, &new_contract);
+        let pid = client.propose_slash(&admin, &target, &300, &reason);
+        client.approve_proposal(&admin, &pid);
+        advance_ledger(&env, TIMELOCK_LEDGERS);
+        client.execute_proposal(&admin, &pid);
 
-        let topic = Symbol::new(&env, "superseded_by");
-        let mut found = None;
-        for (_emitter, topics, data) in env.events().all().iter() {
-            let first = topics.get(0).and_then(|t| Symbol::try_from_val(&env, &t).ok());
-            if first == Some(topic.clone()) {
-                found = Some(data);
-            }
-        }
-        let (ev_old, ev_new): (Address, Address) =
-            found.expect("superseded_by event emitted").into_val(&env);
-        assert_eq!(ev_old, old);
-        assert_eq!(ev_new, new_contract);
+        let topic = Symbol::new(&env, "stake_slashed");
+        let found = env.events().all().iter().find(|(emitter, topics, _)| {
+            emitter == &client.address
+                && topics.get(0).and_then(|t| Symbol::try_from_val(&env, &t).ok())
+                    == Some(topic.clone())
+        });
+        let (_, _, data) = found.expect("stake_slashed event must be emitted");
+        let (contract_id, slashed_amount, emitted_reason, emitted_treasury): (
+            Address,
+            i128,
+            String,
+            Address,
+        ) = data.into_val(&env);
+        assert_eq!(contract_id, target);
+        assert_eq!(slashed_amount, 300);
+        assert_eq!(emitted_reason, reason);
+        assert_eq!(emitted_treasury, treasury);
+        assert_eq!(client.get_stake(&target), 700);
     }
 }
