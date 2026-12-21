@@ -799,7 +799,7 @@ pub const ALLOWLISTED_TTL_EXTEND_TO: u32 = 3_110_400;
 /// | `RegistrationWindow(Address)` | persistent | `RegistrationWindow`, current window counter | extended on write to the longer of the window and 3,110,400 ledgers |
 /// | `RegistrationFee` | instance | `i128`, zero disables | instance |
 /// | `Tags(Address)` | persistent | `Vec<String>` | 30d/180d on writes and reads; removed by `deregister` |
-/// | `SupersededBy(Address)` | persistent | `Address`, replacement registration | none; removed by `deregister` |
+/// | `SupersededBy(Address)` | persistent | `Address`, replacement registration | max on writes and reads; removed by `deregister` |
 /// | `Attestations(Address)` | persistent | `Vec<Attestation>` | max on writes and reads; removed by `deregister` |
 /// | `PendingOwner(Address)` | persistent | `Address`, offered new owner | max on propose; removed on accept, cancel, admin transfer or `deregister` |
 /// | `TotalStaked` | instance | `i128`, stake across all registrations | instance |
@@ -2575,9 +2575,9 @@ impl LuminaRegistry {
             return Err(RegistryError::Unauthorized);
         }
 
-        env.storage()
-            .persistent()
-            .set(&DataKey::SupersededBy(contract_id.clone()), &replacement);
+        let key = DataKey::SupersededBy(contract_id.clone());
+        env.storage().persistent().set(&key, &replacement);
+        Self::extend_persistent_ttl(&env, &key);
 
         env.events().publish(
             (Symbol::new(&env, "superseded_by"),),
@@ -3326,10 +3326,7 @@ impl LuminaRegistry {
         Ok(ContractProfile {
             reputation,
             entry,
-            superseded_by: env
-                .storage()
-                .persistent()
-                .get(&DataKey::SupersededBy(contract_id.clone())),
+            superseded_by: Self::superseded_by_of(&env, &contract_id),
             metadata_uri: env
                 .storage()
                 .persistent()
@@ -3355,10 +3352,7 @@ impl LuminaRegistry {
                     if entry.active {
                         result.push_back(ContractProfile {
                             reputation: Self::reputation_of(&env, &contract_id),
-                            superseded_by: env
-                                .storage()
-                                .persistent()
-                                .get(&DataKey::SupersededBy(contract_id.clone())),
+                            superseded_by: Self::superseded_by_of(&env, &contract_id),
                             metadata_uri: env
                                 .storage()
                                 .persistent()
@@ -3600,10 +3594,7 @@ impl LuminaRegistry {
                     if entry.active {
                         entries.push_back(ContractProfile {
                             reputation: Self::reputation_of(&env, &contract_id),
-                            superseded_by: env
-                                .storage()
-                                .persistent()
-                                .get(&DataKey::SupersededBy(contract_id.clone())),
+                            superseded_by: Self::superseded_by_of(&env, &contract_id),
                             metadata_uri: env
                                 .storage()
                                 .persistent()
@@ -3699,10 +3690,7 @@ impl LuminaRegistry {
                             .storage()
                             .persistent()
                             .get(&DataKey::MetadataUri(contract_id.clone())),
-                        superseded_by: env
-                            .storage()
-                            .persistent()
-                            .get(&DataKey::SupersededBy(contract_id.clone())),
+                        superseded_by: Self::superseded_by_of(&env, &contract_id),
                         registered_at_ts: env
                             .storage()
                             .persistent()
@@ -4091,6 +4079,15 @@ impl LuminaRegistry {
             (Symbol::new(env, "ownership_transferred"),),
             (contract_id, previous_owner, new_owner),
         );
+    }
+
+    fn superseded_by_of(env: &Env, contract_id: &Address) -> Option<Address> {
+        let key = DataKey::SupersededBy(contract_id.clone());
+        let value = env.storage().persistent().get::<DataKey, Address>(&key);
+        if value.is_some() {
+            Self::extend_persistent_ttl(env, &key);
+        }
+        value
     }
 
     fn verified_of(env: &Env, contract_id: &Address) -> bool {
