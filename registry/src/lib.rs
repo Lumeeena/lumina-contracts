@@ -791,8 +791,8 @@ pub const ALLOWLISTED_TTL_EXTEND_TO: u32 = 3_110_400;
 /// | `OwnerContracts(Address)` | persistent | `Vec<Address>`, one owner's registrations | none |
 /// | `ContractTimestamp(Address)` | persistent | `u64`, registration Unix time | max on registration and some profile reads; kept after `deregister` |
 /// | `AllContracts` | instance | legacy `Vec<Address>` global index | removed once migrated to `AllContractsPage` |
-/// | `AllContractsLength` | persistent | `u32`, length of the global index | none |
-/// | `AllContractsPage(u32)` | persistent | `Vec<Address>`, up to `ALL_CONTRACTS_PAGE_SIZE` entries of the global index | none; surplus pages removed when the index shrinks |
+/// | `AllContractsLength` | persistent | `u32`, length of the global index | max on writes and reads |
+/// | `AllContractsPage(u32)` | persistent | `Vec<Address>`, up to `ALL_CONTRACTS_PAGE_SIZE` entries of the global index | max on writes and reads; surplus pages removed when the index shrinks |
 /// | `Expiry(Address)` | persistent | `u32`, ledger the registration expires at | max on registration, not on `renew`; kept after `deregister` |
 /// | `StakeToken` | instance | `Address`, SEP-41 stake token | instance; set by `ConfigureStaking` |
 /// | `Treasury` | instance | `Address`, slash and fee destination | instance; set by `ConfigureStaking` |
@@ -1068,9 +1068,7 @@ impl LuminaRegistry {
             .instance()
             .set(&DataKey::Admin, &bootstrap_admin);
 
-        env.storage()
-            .persistent()
-            .set(&DataKey::AllContractsLength, &0u32);
+        Self::set_all_contracts_length(&env, 0);
     }
 
     // ── Initialization ──────────────────────────────────────────────────────
@@ -4198,6 +4196,13 @@ impl LuminaRegistry {
         );
     }
 
+    /// Write the length of the global registration index and extend its TTL.
+    fn set_all_contracts_length(env: &Env, len: u32) {
+        let key = DataKey::AllContractsLength;
+        env.storage().persistent().set(&key, &len);
+        Self::extend_persistent_ttl(env, &key);
+    }
+
     /// Read the global registration index from its chunked persistent form,
     /// migrating any legacy instance-backed vector the first time it is used.
     pub fn all_contracts(env: &Env) -> Vec<Address> {
@@ -4207,17 +4212,22 @@ impl LuminaRegistry {
                 .persistent()
                 .get::<DataKey, u32>(&DataKey::AllContractsLength)
                 .unwrap_or(0);
+            Self::extend_persistent_ttl(env, &DataKey::AllContractsLength);
 
             let mut all = Vec::new(env);
             let page_size = ALL_CONTRACTS_PAGE_SIZE;
             let pages = len.div_ceil(page_size);
 
             for page in 0..pages {
-                let page_entries: Vec<Address> = env
+                let page_key = DataKey::AllContractsPage(page);
+                let stored = env
                     .storage()
                     .persistent()
-                    .get(&DataKey::AllContractsPage(page))
-                    .unwrap_or(Vec::new(env));
+                    .get::<DataKey, Vec<Address>>(&page_key);
+                if stored.is_some() {
+                    Self::extend_persistent_ttl(env, &page_key);
+                }
+                let page_entries = stored.unwrap_or(Vec::new(env));
 
                 for contract_id in page_entries.iter() {
                     all.push_back(contract_id);
@@ -4237,9 +4247,7 @@ impl LuminaRegistry {
             Self::set_all_contracts_index(env, &legacy);
             env.storage().instance().remove(&DataKey::AllContracts);
         } else {
-            env.storage()
-                .persistent()
-                .set(&DataKey::AllContractsLength, &0u32);
+            Self::set_all_contracts_length(env, 0);
         }
 
         legacy
@@ -4262,9 +4270,9 @@ impl LuminaRegistry {
                 }
             }
 
-            env.storage()
-                .persistent()
-                .set(&DataKey::AllContractsPage(page), &chunk);
+            let page_key = DataKey::AllContractsPage(page);
+            env.storage().persistent().set(&page_key, &chunk);
+            Self::extend_persistent_ttl(env, &page_key);
         }
 
         let mut stale = pages;
@@ -4281,9 +4289,7 @@ impl LuminaRegistry {
             stale += 1;
         }
 
-        env.storage()
-            .persistent()
-            .set(&DataKey::AllContractsLength, &len);
+        Self::set_all_contracts_length(env, len);
     }
 
     fn consume_registration_rate(env: &Env, owner: &Address) -> Result<(), RegistryError> {
