@@ -47,6 +47,18 @@ Events are the integration surface for downstream consumers, serving as the inte
 | `registration_rate_limit_changed` | `(limit: u32, window: u32)` | When governance updates the rate limit parameters. | | `registration_rate_limit_can_be_changed` |
 | `registration_fee_set` | `(fee: i128,)` | When governance sets a flat fee for new registrations. | | `registration_fee_can_be_set` |
 | `treasury_withdrawn` | `(amount: i128,)` | When governance executes a treasury withdrawal proposal. | History | `treasury_withdrawn_emits_expected_payload` |
+| `attestation_updated` | `(contract_id: Address, attester: Address, label: String)` | When an address that already attested a registration attests it again; its label is replaced. A first attestation emits `attestation_added`. | History |  |
+| `attestation_revoked` | `(attester: Address, remaining: u32)` | When `revoke_attestation` withdraws an attester's attestation. The first slot is the attester, not the registration; `remaining` is how many attestations are left. |  |  |
+| `superseded_by` | `(contract_id: Address, replacement: Address)` | When the owner points a registration at its replacement with `set_superseded_by`. | Indexer, History | `superseded_by_event_emits_expected_payload` |
+| `metadata_uri_updated` | `(contract_id: Address, owner: Address)` | When `update_metadata_uri` sets or clears the off-chain metadata URI. The URI is not in the payload; read it with `get_contract_profile`. | Indexer, History | `metadata_uri_updated_event_payload_is_contract_then_owner` |
+| `slash_response_added` | `(contract_id: Address, slash_index: u32, owner: Address)` | When the owner answers a slash record with `respond_to_slash`. | History | `slash_response_added_event_payload` |
+| `stake_crossed_minimum` | `(contract_id: Address, stake: i128, minimum: i128, direction: Symbol)` | When a registration's stake crosses the governance-set minimum. `direction` is `above` after `stake` raises it to the minimum, and `below` after `withdraw_stake` (reported `stake` is `0`) or a slash takes it under. | History |  |
+| `proposal_deposit_refunded` | `(proposal_id: u32, proposer: Address, amount: i128)` | When an executed proposal's escrowed deposit is returned to its proposer. |  | `proposal_deposit_refunded_event_payload` |
+| `proposal_deposit_forfeited` | `(proposal_id: u32, treasury: Address, amount: i128)` | When `forfeit_stale_proposal_deposit` sends an expired, unexecuted proposal's deposit to the treasury. |  | `proposal_deposit_forfeited_event_payload` |
+| `proposal_deposit_set` | `(amount: i128,)` | When governance sets the deposit required to open a proposal; zero disables it. |  | `proposal_deposit_set_event_payload` |
+| `minimum_stake_set` | `(minimum: i128,)` | When governance sets the minimum stake; zero disables it. |  | `minimum_stake_set_event_emits_expected_payload` |
+| `paused_set` | `(paused: bool,)` | When governance pauses or unpauses the registry. |  | `paused_set_event_emits_expected_payload` |
+| `category_migrated` | `(from: Category, to: Category)` | When governance moves every registration in one category to another. |  | `category_migrated_event_payload_is_source_then_target` |
 
 ## Slash Economics
 
