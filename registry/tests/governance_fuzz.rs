@@ -161,7 +161,9 @@ impl Driver {
             }
             Op::AdvanceTimelock => {
                 let seq = self.env.ledger().sequence();
-                self.env.ledger().set_sequence_number(seq + TIMELOCK_LEDGERS);
+                self.env
+                    .ledger()
+                    .set_sequence_number(seq + TIMELOCK_LEDGERS);
             }
         }
     }

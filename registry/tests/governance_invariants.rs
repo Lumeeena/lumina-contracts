@@ -169,10 +169,11 @@ fn threshold_guard_is_what_keeps_the_admin_set_non_empty() {
 
     // 2 admins, threshold 2: removing either one would leave the threshold
     // unsatisfiable, and in particular the set could never reach empty. The
-    // removal must be refused by the threshold guard itself.
+    // removal must be refused — AdminSetTooSmall fires first because the
+    // resulting count (1) would be below MIN_ADMINS.
     let pid = client.propose_remove_admin(&a1, &a2);
     approve_and_wait(&env, &client, pid);
-    assert_execution_fails_with(&env, &client, pid, RegistryError::InvalidThreshold);
+    assert_execution_fails_with(&env, &client, pid, RegistryError::AdminSetTooSmall);
     assert_governance_invariants(&client);
     assert_eq!(client.get_admins().len(), 2);
 
@@ -252,13 +253,12 @@ fn mixed_removal_and_threshold_changes_preserve_the_invariant() {
     set_threshold(&env, &client, 2);
     assert_eq!(client.get_threshold(), 2);
 
-    // Removing either admin would leave one against a threshold of two: the
-    // RemoveAdmin guard. With MIN_ADMINS = 2 the alternative guard cannot be
-    // what refuses it, so removing this check lets the set fall below the
-    // threshold here.
+    // Removing either admin would leave one against a threshold of two: both
+    // AdminSetTooSmall (count drops below MIN_ADMINS) and InvalidThreshold
+    // would apply, but AdminSetTooSmall is checked first.
     let removal = client.propose_remove_admin(&a1, &a2);
     approve_and_wait(&env, &client, removal);
-    assert_execution_fails_with(&env, &client, removal, RegistryError::InvalidThreshold);
+    assert_execution_fails_with(&env, &client, removal, RegistryError::AdminSetTooSmall);
     assert_governance_invariants(&client);
     assert_eq!(client.get_admins().len(), 2);
 

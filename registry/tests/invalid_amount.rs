@@ -58,11 +58,7 @@ fn pass_proposal(env: &Env, client: &LuminaRegistryClient, admin: &Address, pid:
 /// Open staking against a fresh SEP-41 token and return `(token_id, treasury)`.
 /// Staking must be configured for `stake` and `propose_slash` to reach their
 /// amount validation — without it they fail earlier with `StakingNotConfigured`.
-fn open_staking(
-    env: &Env,
-    client: &LuminaRegistryClient,
-    admin: &Address,
-) -> (Address, Address) {
+fn open_staking(env: &Env, client: &LuminaRegistryClient, admin: &Address) -> (Address, Address) {
     let issuer = Address::generate(env);
     let token_id = env.register_stellar_asset_contract_v2(issuer).address();
     let treasury = Address::generate(env);
@@ -134,12 +130,7 @@ fn propose_slash_rejects_zero_amount() {
     let (_owner, target) = register(&env, &client);
 
     assert_eq!(
-        client.try_propose_slash(
-            &admin,
-            &target,
-            &0,
-            &String::from_str(&env, "reason"),
-        ),
+        client.try_propose_slash(&admin, &target, &0, &String::from_str(&env, "reason"),),
         Err(Ok(RegistryError::InvalidAmount)),
     );
 }
@@ -152,12 +143,7 @@ fn propose_slash_rejects_negative_amount() {
     let (_owner, target) = register(&env, &client);
 
     assert_eq!(
-        client.try_propose_slash(
-            &admin,
-            &target,
-            &-100,
-            &String::from_str(&env, "reason"),
-        ),
+        client.try_propose_slash(&admin, &target, &-100, &String::from_str(&env, "reason"),),
         Err(Ok(RegistryError::InvalidAmount)),
     );
 }
