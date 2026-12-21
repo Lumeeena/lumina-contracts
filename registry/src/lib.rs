@@ -318,10 +318,11 @@ pub enum RegistryError {
     ReentrantCall = 47,
     /// No two-step ownership transfer is pending for this registration.
     NoPendingTransfer = 48,
-    /// The proposal deposit amount is negative.
+    /// A negative deposit amount was proposed.
     InvalidProposalDeposit = 49,
-    /// The deposit cannot be forfeited: the proposal already executed, no
-    /// deposit record exists, or the expiry window has not yet elapsed.
+    /// The proposal deposit cannot be forfeited: either no deposit exists for
+    /// this proposal, the proposal has already executed, or the expiry window
+    /// has not yet elapsed.
     ProposalDepositNotForfeitable = 50,
 }
 
@@ -3316,6 +3317,11 @@ impl LuminaRegistry {
     ) -> Result<(), RegistryError> {
         access_control::require_auth(&owner);
 
+        // respond_to_slash is intentionally exempt from the global pause.
+        // A slashed owner's on-chain right of reply must remain open even
+        // while governance has halted new writes: blocking it during a pause
+        // would mean governance acts and the owner cannot answer.
+
         if response.is_empty() {
             return Err(RegistryError::InvalidInput);
         }
@@ -3934,6 +3940,18 @@ impl LuminaRegistry {
         description: String,
     ) -> Result<(), RegistryError> {
         access_control::require_auth(&owner);
+
+        // update_metadata is blocked while paused. Name and description changes
+        // alter what consumers display; a pause is governance's signal to halt
+        // all content writes until the situation is resolved.
+        if env
+            .storage()
+            .instance()
+            .get(&DataKey::Paused)
+            .unwrap_or(false)
+        {
+            return Err(RegistryError::Paused);
+        }
 
         let mut entry: ContractEntry = env
             .storage()

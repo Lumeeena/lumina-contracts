@@ -247,10 +247,10 @@ pub trait RegistryInterface {
     /// The per-registration fee. Zero means registration is free.
     fn get_registration_fee(env: Env) -> i128;
 
-    /// The minimum stake set by governance. Zero means no minimum is set. It
-    /// only decides when `stake_crossed_minimum` is emitted: nothing is refused
-    /// or delisted for being under-staked.
-    /// The stake a registration has to hold to stay listed. Zero means the
+    /// The deposit required to open a governance proposal; zero disables it.
+    fn get_proposal_deposit(env: Env) -> i128;
+
+/// The stake a registration has to hold to stay listed. Zero means the
     /// threshold is not open — nothing is refused for being under-staked.
     fn get_minimum_stake(env: Env) -> i128;
 
@@ -488,7 +488,7 @@ pub enum RegistryError {
     StakeOverflow = 40,
     /// Off-chain metadata URI is invalid or exceeds max length.
     InvalidUri = 41,
-    /// A proposal batch is empty or exceeds the maximum action count.
+    /// A proposal batch is empty or oversized.
     InvalidBatchSize = 42,
     /// An action inside a proposal batch is itself a batch.
     NestedBatch = 43,
@@ -496,17 +496,18 @@ pub enum RegistryError {
     SelfRegistration = 44,
     /// Registry is paused.
     Paused = 45,
-    /// The proposed admin weight is zero.
+    /// The proposed admin weight is zero — remove the admin instead.
     InvalidAdminWeight = 46,
     /// A reentrant call entered a guarded external-call entrypoint while
     /// another external call was already in progress.
     ReentrantCall = 47,
     /// No two-step ownership transfer is pending for this registration.
     NoPendingTransfer = 48,
-    /// The proposal deposit amount is negative.
+    /// A negative proposal-deposit amount was proposed.
     InvalidProposalDeposit = 49,
-    /// `forfeit_stale_proposal_deposit` was called before the expiry window
-    /// elapsed, or the proposal has no deposit to forfeit.
+    /// A proposal deposit cannot be forfeited: none was paid for this
+    /// proposal, the proposal has executed, or the expiry window has not
+    /// yet elapsed.
     ProposalDepositNotForfeitable = 50,
 }
 
@@ -688,7 +689,7 @@ pub struct Proposal {
     pub ready_at: u32,
     /// Whether the proposal has already been executed.
     pub executed: bool,
-    /// The address that executed the proposal, if it has been executed.
+    /// The address that executed this proposal, if it has been executed.
     pub executor: Option<Address>,
 }
 
@@ -728,11 +729,11 @@ pub enum ProposalAction {
     MigrateCategory(Category, Category),
     /// Enable or disable the global pause for the registry.
     SetPaused(bool),
-    /// Set an admin's voting weight: `(admin, weight)`.
-    SetAdminWeight(Address, u32),
-    /// Set the registration deposit required to open a proposal.
+    /// Set the deposit required to open a new proposal; zero disables it.
     SetProposalDeposit(i128),
-    /// Apply several actions as one proposal.
+    /// Set the voting weight of `admin` to `weight`.
+    SetAdminWeight(Address, u32),
+    /// Execute actions in order in one transaction.
     Batch(Vec<ProposalAction>),
 }
 
