@@ -27,8 +27,8 @@
 //! ```
 
 use lumina_registry_interface::{
-    Category, ContractEntry, ContractPage, ContractProfile, ContractProfilePage, RegistryError,
-    RegistryInterfaceClient, RegistryStats, Reputation, SlashRecord,
+    Category, ContractConfig, ContractEntry, ContractPage, ContractProfile, ContractProfilePage,
+    RegistryError, RegistryInterfaceClient, RegistryStats, Reputation, SlashRecord,
 };
 use soroban_sdk::testutils::Address as _;
 use soroban_sdk::xdr::{ScSpecEntry, ScSpecTypeDef, ScSpecUdtUnionCaseV0};
@@ -194,11 +194,15 @@ const READ_ONLY_SURFACE: [(&str, &str, &str); 36] = [
     ("get_admin", "", "Result<Address, RegistryError>"),
     ("get_admins", "", "Result<Vec<Address>, RegistryError>"),
     ("get_threshold", "", "Result<U32, RegistryError>"),
+    ("get_admin_weight", "admin: Address", "U32"),
+    ("get_total_admin_weight", "", "U32"),
+    ("get_contract_config", "", "ContractConfig"),
     (
         "get_proposal",
         "proposal_id: U32",
         "Result<Proposal, RegistryError>",
     ),
+    ("get_proposal_deposit", "", "I128"),
     ("get_categories", "contract_id: Address", "Vec<Category>"),
     ("get_tags", "contract_id: Address", "Vec<String>"),
     (
@@ -269,7 +273,17 @@ const READ_ONLY_SURFACE: [(&str, &str, &str); 36] = [
         "ContractPage",
     ),
     (
+        "get_active_contracts_by_stake",
+        "offset: U32, limit: U32",
+        "ContractPage",
+    ),
+    (
         "get_active_profiles_page",
+        "offset: U32, limit: U32",
+        "ContractProfilePage",
+    ),
+    (
+        "get_active_profiles_by_stake",
         "offset: U32, limit: U32",
         "ContractProfilePage",
     ),
@@ -523,6 +537,12 @@ fn interface_types_match_the_registry() {
     // *not* get sorted — the ones below keep declaration order.
     assert_struct(
         &spec,
+        "ContractConfig",
+        "{admin_count: U32, initialized: Bool, paused: Bool, staking_token: Option<Address>, \
+         staking_treasury: Option<Address>, threshold: U32, total_weight: U32, version: U32}",
+    );
+    assert_struct(
+        &spec,
         "ContractEntry",
         "{active: Bool, contract_id: Address, description: String, name: String, \
          owner: Address, registered_at: U32}",
@@ -540,7 +560,8 @@ fn interface_types_match_the_registry() {
     assert_struct(
         &spec,
         "Reputation",
-        "{slashed_total: I128, stake: I128, verified: Bool, withdraw_locked_until: U32}",
+        "{slashed_total: I128, stake: I128, verified: Bool, withdraw_locked: Bool, \
+         withdraw_locked_until: U32}",
     );
     assert_struct(
         &spec,
@@ -735,6 +756,7 @@ fn the_client_is_constructible_and_typed() {
     let _client: RegistryInterfaceClient = RegistryInterfaceClient::new(&env, &registry);
 
     // The re-declared types are the ones a consumer actually names.
+    let _: Option<ContractConfig> = None;
     let _: Option<ContractEntry> = None;
     let _: Option<ContractProfile> = None;
     let _: Option<Reputation> = None;

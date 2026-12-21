@@ -64,7 +64,7 @@ executes. Exceptions are called out in the "Notes" column.
 | `propose_set_registration_fee` | admin | Negative fee rejected; zero disables. |
 | `propose_configure_minimum_stake` | admin | Negative minimum rejected; zero disables. |
 | `propose_withdraw_from_treasury` | admin | |
-| `propose_set_paused` | admin | Pause blocks every writer; `execute_proposal` and reads keep working. |
+| `propose_set_paused` | admin | Pause blocks writers that add surface or destroy state (`register_*`, `set_categories`, `deregister`, `stake`); everything needed to unpause keeps working. |
 | `propose_set_admin_weight` | admin | Weight of 0 rejected — remove the admin instead. |
 | `propose_set_proposal_deposit` | admin | Negative deposit rejected; zero disables. A non-zero deposit requires staking to be configured. |
 
@@ -82,6 +82,7 @@ executes. Exceptions are called out in the "Notes" column.
 | `forfeit_stale_proposal_deposit` | anyone | Moves an abandoned proposal deposit to the treasury once `PROPOSAL_EXPIRY_LEDGERS` have passed since it was paid. Refused before expiry, for an executed proposal (its deposit is refunded), or when no deposit sits against the proposal. |
 | `prune_category` | anyone | Compacts an expired slot out of a category index. |
 | `prune_all_contracts` | anyone | Same, for the global list. |
+| `forfeit_stale_proposal_deposit` | anyone | Claims/forfeits the deposit on an expired, unexecuted proposal after expiry. |
 
 ## Owner
 
@@ -94,9 +95,9 @@ out below.
 | --- | --- | --- |
 | `register_contract` | owner | The caller becomes the owner of the new entry. |
 | `register_contracts` | owner | Batched form of `register_contract`. The owner owns every entry in the batch. |
-| `deactivate` | owner | Instant for the owner; admins go through `propose_deactivate`. |
-| `renew` | owner | Moves the registration's expiry forward. |
-| `deregister` | owner | The registration must be deactivated and hold no stake first. |
+| `deactivate` | owner | Instant for the owner; admins go through `propose_deactivate`. Exempt from the pause. |
+| `renew` | owner | Moves the registration's expiry forward. Exempt from the pause. |
+| `deregister` | owner | The registration must be deactivated and hold no stake first. Blocked while paused — deletion could destroy incident evidence. |
 | `set_categories` | owner | |
 | `set_tags` | owner | |
 | `set_superseded_by` | owner | Flags an entry as superseded by another; the referenced entry must exist. |

@@ -1,0 +1,3 @@
+# Compared byte for byte by scripts/build-v7-fixture.sh --check.
+*.json text eol=lf
+*.wasm binary

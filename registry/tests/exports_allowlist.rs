@@ -171,9 +171,7 @@ fn exported_functions_match_allowlist() {
 
     let mut report = String::new();
     if !unexpected.is_empty() {
-        report.push_str(
-            "\nUnexpected exported entrypoints (in the wasm, not in the allowlist):\n",
-        );
+        report.push_str("\nUnexpected exported entrypoints (in the wasm, not in the allowlist):\n");
         for name in &unexpected {
             report.push_str(&format!("  + {name}\n"));
         }

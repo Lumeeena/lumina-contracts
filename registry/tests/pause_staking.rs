@@ -49,11 +49,7 @@ fn pass_proposal(env: &Env, client: &LuminaRegistryClient, admin: &Address, pid:
     client.execute_proposal(admin, &pid);
 }
 
-fn open_staking(
-    env: &Env,
-    client: &LuminaRegistryClient,
-    admin: &Address,
-) -> (Address, Address) {
+fn open_staking(env: &Env, client: &LuminaRegistryClient, admin: &Address) -> (Address, Address) {
     let issuer = Address::generate(env);
     let token_id = env.register_stellar_asset_contract_v2(issuer).address();
     let treasury = Address::generate(env);
@@ -172,8 +168,7 @@ fn execute_proposal_is_not_blocked_by_pause() {
 
     // And the pause is now lifted.
     let (owner, target) = register(&env, &client);
-    token::StellarAssetClient::new(&env, &token_id_from_config(&client))
-        .mint(&owner, &100);
+    token::StellarAssetClient::new(&env, &token_id_from_config(&client)).mint(&owner, &100);
     client.stake(&owner, &target, &100);
     assert_eq!(client.get_stake(&target), 100);
 }

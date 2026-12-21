@@ -165,8 +165,21 @@ pub trait RegistryInterface {
     /// before the registry has been set up.
     fn get_threshold(env: Env) -> Result<u32, RegistryError>;
 
+    /// Voting weight for a single admin. Defaults to `1` for an admin whose
+    /// weight has never been set.
+    fn get_admin_weight(env: Env, admin: Address) -> u32;
+
+    /// Sum of voting weights across every current admin.
+    fn get_total_admin_weight(env: Env) -> u32;
+
+    /// The registry's full configuration in a single call.
+    fn get_contract_config(env: Env) -> ContractConfig;
+
     /// Retrieve a governance proposal by ID.
     fn get_proposal(env: Env, proposal_id: u32) -> Result<Proposal, RegistryError>;
+
+    /// Current configured proposal deposit; zero when disabled.
+    fn get_proposal_deposit(env: Env) -> i128;
 
     /// The categories a registration declared. Empty for a registration that
     /// predates the taxonomy, or for one that was never registered.
@@ -227,7 +240,7 @@ pub trait RegistryInterface {
         limit: u32,
     ) -> Result<Vec<ContractEntry>, RegistryError>;
 
-/// `(stake_token, treasury)`, or `StakingNotConfigured` if governance has
+    /// `(stake_token, treasury)`, or `StakingNotConfigured` if governance has
     /// not opened staking yet.
     fn get_staking_config(env: Env) -> Result<(Address, Address), RegistryError>;
 
@@ -377,17 +390,6 @@ pub trait RegistryInterface {
         cursor: Option<Address>,
         limit: u32,
     ) -> Vec<ContractEntry>;
-
-    /// Registrations whose normalised name starts with `prefix`, up to `limit`.
-    ///
-    /// Matching is case-insensitive: both the stored name and `prefix` are
-    /// lowercased before comparison. An unmatched prefix returns an empty
-    /// list rather than erroring.
-    ///
-    /// On-chain prefix matching is deliberately limited to a prefix scan over
-    /// the name index; anything richer (substring, fuzzy, ranked) belongs in
-    /// the indexer, not in the contract.
-    fn find_by_name_prefix(env: Env, prefix: String, limit: u32) -> Vec<ContractEntry>;
 }
 
 /// Errors the registry's read-only surface can return.
@@ -535,6 +537,28 @@ pub enum Category {
 
 /// The maximum number of categories a single registration may claim.
 pub const MAX_CATEGORIES_PER_CONTRACT: u32 = 5;
+
+/// Byte-compatible with `lumina_registry::ContractConfig`.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq)]
+pub struct ContractConfig {
+    /// Number of current admins.
+    pub admin_count: u32,
+    /// Whether the registry has been initialized.
+    pub initialized: bool,
+    /// Whether the registry is currently paused.
+    pub paused: bool,
+    /// The configured stake token, if staking is configured.
+    pub staking_token: Option<Address>,
+    /// The configured treasury, if staking is configured.
+    pub staking_treasury: Option<Address>,
+    /// The current approval threshold.
+    pub threshold: u32,
+    /// The sum of voting weights across every current admin.
+    pub total_weight: u32,
+    /// The contract version.
+    pub version: u32,
+}
 
 /// Byte-compatible with `lumina_registry::ContractEntry`.
 #[contracttype]
