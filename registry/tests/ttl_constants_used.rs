@@ -29,9 +29,12 @@ fn every_ttl_constant_is_used() {
     assert!(!names.is_empty());
 
     for name in names {
+        // Another constant defined in terms of this one counts as a use (the
+        // per-key policies alias `LONG_LIVED_TTL_*`); its own definition does not.
+        let own_definition = format!("pub const {name}:");
         let used = SOURCE.lines().any(|line| {
             let line = line.trim();
-            !line.starts_with("//") && !line.starts_with("pub const ") && line.contains(name)
+            !line.starts_with("//") && !line.starts_with(&own_definition) && line.contains(name)
         });
         assert!(used, "{name} is defined but never used");
     }

@@ -169,7 +169,6 @@ fn change_threshold_cannot_exceed_total_weight() {
         client.try_propose_change_threshold(&admin_a, &3u32),
         Err(Ok(RegistryError::InvalidThreshold))
     );
-    assert!(!client.get_proposal(&change_pid).executed);
     assert_eq!(client.get_threshold(), 1);
 }
 

@@ -96,8 +96,17 @@ fn unpause_flow_works_entirely_while_paused() {
     execute(&env, &client, &admin, pause_pid);
 
     // The registry is now paused: new registrations are refused...
-    let (owner, target) = register(&env, &client);
-    let _ = owner;
+    let target = Address::generate(&env);
+    assert_eq!(
+        client.try_register_contract(
+            &Address::generate(&env),
+            &target,
+            &String::from_str(&env, "Under pause"),
+            &String::from_str(&env, "Governance recovery test"),
+            &Vec::from_slice(&env, &[Category::Infrastructure]),
+        ),
+        Err(Ok(RegistryError::Paused)),
+    );
     assert!(!client.is_registered(&target));
 
     // ...but propose, approve, and execute all still work under the pause.
