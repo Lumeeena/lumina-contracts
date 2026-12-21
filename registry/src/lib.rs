@@ -800,7 +800,7 @@ pub const ALLOWLISTED_TTL_EXTEND_TO: u32 = 3_110_400;
 /// | `RegistrationFee` | instance | `i128`, zero disables | instance |
 /// | `Tags(Address)` | persistent | `Vec<String>` | 30d/180d on writes and reads; removed by `deregister` |
 /// | `SupersededBy(Address)` | persistent | `Address`, replacement registration | none; removed by `deregister` |
-/// | `Attestations(Address)` | persistent | `Vec<Attestation>` | none; removed by `deregister` |
+/// | `Attestations(Address)` | persistent | `Vec<Attestation>` | max on writes and reads; removed by `deregister` |
 /// | `PendingOwner(Address)` | persistent | `Address`, offered new owner | max on propose; removed on accept, cancel, admin transfer or `deregister` |
 /// | `TotalStaked` | instance | `i128`, stake across all registrations | instance |
 /// | `Stakers(Address)` | persistent | `Vec<Address>`, who staked on a registration | none; removed when the stake reaches zero |
@@ -2625,9 +2625,7 @@ impl LuminaRegistry {
                             created_at,
                         },
                     );
-                    env.storage()
-                        .persistent()
-                        .set(&DataKey::Attestations(contract_id.clone()), &attestations);
+                    Self::set_attestations(&env, &contract_id, &attestations);
                     env.events().publish(
                         (Symbol::new(&env, "attestation_updated"),),
                         (contract_id, attester, recorded),
@@ -2646,9 +2644,7 @@ impl LuminaRegistry {
             label: label.clone(),
             created_at,
         });
-        env.storage()
-            .persistent()
-            .set(&DataKey::Attestations(contract_id.clone()), &attestations);
+        Self::set_attestations(&env, &contract_id, &attestations);
 
         env.events().publish(
             (Symbol::new(&env, "attestation_added"),),
@@ -2687,9 +2683,7 @@ impl LuminaRegistry {
 
         attestations.remove(index);
         let remaining = attestations.len();
-        env.storage()
-            .persistent()
-            .set(&DataKey::Attestations(contract_id), &attestations);
+        Self::set_attestations(&env, &contract_id, &attestations);
 
         env.events().publish(
             (Symbol::new(&env, "attestation_revoked"),),
@@ -4976,10 +4970,23 @@ impl LuminaRegistry {
     }
 
     fn attestations_of(env: &Env, contract_id: &Address) -> Vec<Attestation> {
-        env.storage()
+        let key = DataKey::Attestations(contract_id.clone());
+        let stored = env
+            .storage()
             .persistent()
-            .get(&DataKey::Attestations(contract_id.clone()))
-            .unwrap_or(Vec::new(env))
+            .get::<DataKey, Vec<Attestation>>(&key);
+        if stored.is_some() {
+            Self::extend_persistent_ttl(env, &key);
+        }
+        stored.unwrap_or(Vec::new(env))
+    }
+
+    /// Write a registration's attestations and extend the entry's TTL. An
+    /// archived entry reads as "no attestations", so every write goes here.
+    fn set_attestations(env: &Env, contract_id: &Address, attestations: &Vec<Attestation>) {
+        let key = DataKey::Attestations(contract_id.clone());
+        env.storage().persistent().set(&key, attestations);
+        Self::extend_persistent_ttl(env, &key);
     }
 
     fn slash_history(env: &Env, contract_id: &Address) -> Vec<SlashRecord> {
