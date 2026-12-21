@@ -2692,6 +2692,10 @@ impl LuminaRegistry {
         contract_id: Address,
     ) -> Result<u32, RegistryError> {
         access_control::require_auth(&attester);
+        // Deliberately not guarded by the pause flag: revoking removes a claim
+        // the attester no longer stands behind, and blocking it during an
+        // incident would keep a withdrawn claim visible. See the pause-behaviour
+        // table in `registry/tests/pause_deregister.rs`.
 
         if !env
             .storage()
