@@ -683,6 +683,9 @@ pub enum ProposalAction {
 /// Maximum number of actions in one governance proposal batch.
 pub const MAX_BATCH_ACTIONS: u32 = 10;
 
+/// `RegistrationWindow` follows the [`LONG_LIVED_TTL_THRESHOLD`] policy.
+pub const REGISTRATION_WINDOW_TTL_THRESHOLD: u32 = LONG_LIVED_TTL_THRESHOLD;
+
 /// Minimum number of ledgers a `RegistrationWindow` entry is extended to.
 /// Roughly 180 days. The actual horizon is `max(this, window)`, capped at the
 /// network's maximum entry TTL.
@@ -691,7 +694,7 @@ pub const MAX_BATCH_ACTIONS: u32 = 10;
 /// well past that: once archived, the owner's next registration touches an
 /// archived key, which a real network refuses to invoke until the entry is
 /// restored.
-pub const REGISTRATION_WINDOW_TTL_EXTEND_TO: u32 = 3_110_400;
+pub const REGISTRATION_WINDOW_TTL_EXTEND_TO: u32 = LONG_LIVED_TTL_EXTEND_TO;
 
 /// Fixed-window registration counter for one owner.
 #[contracttype]
@@ -745,30 +748,36 @@ pub struct Proposal {
     pub executor: Option<Address>,
 }
 
-/// When a `Categories`, `ByCategory`, `Tags` or `Verified` entry's remaining
-/// TTL drops below this many ledgers it is extended. Roughly 30 days at ~6 s
-/// per ledger.
-pub const CATEGORIES_TTL_THRESHOLD: u32 = 518_400;
-/// Number of ledgers those entries are extended to. Roughly 180 days.
-pub const CATEGORIES_TTL_EXTEND_TO: u32 = 3_110_400;
-/// When a `Stake` or `Slashes` entry's remaining TTL drops below this many
-/// ledgers it is extended. Roughly 30 days at ~6 s per ledger.
-pub const STAKE_TTL_THRESHOLD: u32 = 518_400;
-/// Number of ledgers those entries are extended to. Roughly 180 days.
-pub const STAKE_TTL_EXTEND_TO: u32 = 3_110_400;
+/// The TTL policy for long-lived persistent entries. When an entry's remaining
+/// TTL drops below [`LONG_LIVED_TTL_THRESHOLD`] ledgers (roughly 30 days at
+/// ~6 s per ledger) it is extended to [`LONG_LIVED_TTL_EXTEND_TO`] (roughly 180
+/// days, comfortably under the network's maximum entry TTL).
+///
+/// This is the one definition of the policy. Each key family below names the
+/// policy it follows, so a new key refers to it instead of copying the numbers.
+pub const LONG_LIVED_TTL_THRESHOLD: u32 = 518_400;
 
-/// When an `Allowlisted` entry's remaining TTL drops below this many ledgers
-/// it is extended. Roughly 30 days at ~6 s per ledger.
-pub const ALLOWLISTED_TTL_THRESHOLD: u32 = 518_400;
+/// Target of the [`LONG_LIVED_TTL_THRESHOLD`] policy.
+pub const LONG_LIVED_TTL_EXTEND_TO: u32 = 3_110_400;
+
+/// `Categories`, `ByCategory`, `Tags` and `Verified` follow the long-lived policy.
+pub const CATEGORIES_TTL_THRESHOLD: u32 = LONG_LIVED_TTL_THRESHOLD;
+pub const CATEGORIES_TTL_EXTEND_TO: u32 = LONG_LIVED_TTL_EXTEND_TO;
+
+/// `Stake` and `Slashes` follow the long-lived policy.
+pub const STAKE_TTL_THRESHOLD: u32 = LONG_LIVED_TTL_THRESHOLD;
+pub const STAKE_TTL_EXTEND_TO: u32 = LONG_LIVED_TTL_EXTEND_TO;
+
+/// `Allowlisted` follows the long-lived policy.
+pub const ALLOWLISTED_TTL_THRESHOLD: u32 = LONG_LIVED_TTL_THRESHOLD;
 
 /// Number of ledgers an `Allowlisted` entry is extended to once it falls under
-/// [`ALLOWLISTED_TTL_THRESHOLD`]. Roughly 180 days, comfortably under the
-/// network's maximum entry TTL.
+/// [`ALLOWLISTED_TTL_THRESHOLD`]. That is [`LONG_LIVED_TTL_EXTEND_TO`].
 ///
 /// Membership is a governance decision. An archived entry reads as "not
 /// allowlisted", so an approved owner would be silently locked out of
 /// registering while permissioned mode is on, until governance re-approves.
-pub const ALLOWLISTED_TTL_EXTEND_TO: u32 = 3_110_400;
+pub const ALLOWLISTED_TTL_EXTEND_TO: u32 = LONG_LIVED_TTL_EXTEND_TO;
 
 /// Storage keys used by the Lumina Registry contract.
 ///
@@ -813,7 +822,7 @@ pub const ALLOWLISTED_TTL_EXTEND_TO: u32 = 3_110_400;
 /// | `PreviousTreasury` | unused | declared, never read or written | |
 /// | `Stake(Address)` | persistent | `i128`, total stake on a registration | 30d/180d on writes and most reads; removed by `deregister` |
 /// | `StakeOf(Address, Address)` | persistent | `i128`, one staker's stake | max on writes and reads; zeroed by `withdraw_stake` |
-/// | `Verified(Address)` | persistent | `bool`, governance verification | 30d/180d on some reads, not on write; removed by `deregister` |
+/// | `Verified(Address)` | persistent | `bool`, governance verification | 30d/180d on writes and reads; removed by `deregister` |
 /// | `Slashes(Address)` | persistent | `Vec<SlashRecord>` | 30d/180d on `respond_to_slash`, not on slash; kept after `deregister` |
 /// | `WithdrawLockedUntil(Address)` | persistent | `u32`, post-slash lock ledger | max on writes and reads; removed by `deregister` |
 /// | `MinimumStake` | instance | `i128`, zero disables | instance |
@@ -2546,6 +2555,15 @@ impl LuminaRegistry {
         tags: Vec<String>,
     ) -> Result<(), RegistryError> {
         access_control::require_auth(&owner);
+        // Pause guard: reject writes when paused.
+        if env
+            .storage()
+            .instance()
+            .get(&DataKey::Paused)
+            .unwrap_or(false)
+        {
+            return Err(RegistryError::Paused);
+        }
 
         let entry: ContractEntry = env
             .storage()
@@ -4119,22 +4137,16 @@ impl LuminaRegistry {
         );
     }
 
-    fn superseded_by_of(env: &Env, contract_id: &Address) -> Option<Address> {
-        let key = DataKey::SupersededBy(contract_id.clone());
-        let value = env.storage().persistent().get::<DataKey, Address>(&key);
-        if value.is_some() {
-            Self::extend_persistent_ttl(env, &key);
-        }
-        value
-    }
-
-    fn metadata_uri_of(env: &Env, contract_id: &Address) -> Option<String> {
-        let key = DataKey::MetadataUri(contract_id.clone());
-        let value = env.storage().persistent().get::<DataKey, String>(&key);
-        if value.is_some() {
-            Self::extend_persistent_ttl(env, &key);
-        }
-        value
+    /// Write the verified flag and extend its TTL, so a registration that
+    /// governance verifies and nobody reads is not archived.
+    fn set_verified(env: &Env, contract_id: &Address, verified: bool) {
+        let key = DataKey::Verified(contract_id.clone());
+        env.storage().persistent().set(&key, &verified);
+        env.storage().persistent().extend_ttl(
+            &key,
+            CATEGORIES_TTL_THRESHOLD,
+            CATEGORIES_TTL_EXTEND_TO,
+        );
     }
 
     fn verified_of(env: &Env, contract_id: &Address) -> bool {
@@ -4653,9 +4665,7 @@ impl LuminaRegistry {
                     .persistent()
                     .get::<DataKey, bool>(&DataKey::Verified(contract_id.clone()))
                     .unwrap_or(false);
-                env.storage()
-                    .persistent()
-                    .set(&DataKey::Verified(contract_id.clone()), verified);
+                Self::set_verified(env, contract_id, *verified);
 
                 if *verified && !was_verified {
                     let count: u32 = env

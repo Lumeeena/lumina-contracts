@@ -16,6 +16,7 @@
 //! | --- | --- | --- |
 //! | `register_contract` / `register_contracts` | blocked | The pause exists to stop new registry surface mid-incident. |
 //! | `set_categories` | blocked | Rewrites category indexes; same rationale as registration. |
+//! | `set_tags` | blocked | Tags are metadata that consumers filter on; a paused registry should not let new content in (#464). |
 //! | `deregister` | blocked | Deletes state and rewrites three indexes; could destroy evidence (#474). |
 //! | `attest` | blocked | Attestations are third-party claims; allowing them mid-pause lets claims pile up that governance cannot yet review (#466). |
 //! | `set_superseded_by` | blocked | A succession pointer redirects consumers to another contract; changing it mid-incident could be abused, and `deactivate` already lets an owner stop discovery (#465). |

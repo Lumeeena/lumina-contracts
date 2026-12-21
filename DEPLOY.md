@@ -588,6 +588,7 @@ proposed on mainnet until the issue is fixed.
 | Run `scripts/testnet_upgrade_sim.sh …` | release engineer | pass/fail output; attach to the release PR |
 | Record the `NEXT_HASH` the simulation observed | release engineer | pastes into the release PR description |
 | Admin set verifies the `NEXT_HASH` matches the mainnet `propose_upgrade` payload | governance admin | §2.3 "High-risk, consequential" diligence in `GOVERNANCE_PLAYBOOK.md` |
+| Add a `CHANGELOG.md` section for the new `CONTRACT_VERSION`, covering every interface and storage change, and remove any entry for a feature that is not in the code | release engineer | the `## Version N` heading in `CHANGELOG.md` matches `CONTRACT_VERSION` |
 
 `LUMINA_SIM_FAST_FORWARD` skips the timelock sleep for local iteration only; a
 release gate run MUST leave it unset so the full timelock behaviour is on
