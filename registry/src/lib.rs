@@ -785,7 +785,7 @@ pub const ALLOWLISTED_TTL_EXTEND_TO: u32 = 3_110_400;
 /// | `PreviousTreasury` | unused | declared, never read or written | |
 /// | `Stake(Address)` | persistent | `i128`, total stake on a registration | 30d/180d on writes and most reads; removed by `deregister` |
 /// | `StakeOf(Address, Address)` | persistent | `i128`, one staker's stake | max on writes and reads; zeroed by `withdraw_stake` |
-/// | `Verified(Address)` | persistent | `bool`, governance verification | 30d/180d on some reads, not on write; removed by `deregister` |
+/// | `Verified(Address)` | persistent | `bool`, governance verification | 30d/180d on writes and reads; removed by `deregister` |
 /// | `Slashes(Address)` | persistent | `Vec<SlashRecord>` | 30d/180d on `respond_to_slash`, not on slash; kept after `deregister` |
 /// | `WithdrawLockedUntil(Address)` | persistent | `u32`, post-slash lock ledger | max on writes and reads; removed by `deregister` |
 /// | `MinimumStake` | instance | `i128`, zero disables | instance |
@@ -4099,6 +4099,18 @@ impl LuminaRegistry {
         );
     }
 
+    /// Write the verified flag and extend its TTL, so a registration that
+    /// governance verifies and nobody reads is not archived.
+    fn set_verified(env: &Env, contract_id: &Address, verified: bool) {
+        let key = DataKey::Verified(contract_id.clone());
+        env.storage().persistent().set(&key, &verified);
+        env.storage().persistent().extend_ttl(
+            &key,
+            CATEGORIES_TTL_THRESHOLD,
+            CATEGORIES_TTL_EXTEND_TO,
+        );
+    }
+
     fn verified_of(env: &Env, contract_id: &Address) -> bool {
         let key = DataKey::Verified(contract_id.clone());
         let value = env.storage().persistent().get::<DataKey, bool>(&key);
@@ -4615,9 +4627,7 @@ impl LuminaRegistry {
                     .persistent()
                     .get::<DataKey, bool>(&DataKey::Verified(contract_id.clone()))
                     .unwrap_or(false);
-                env.storage()
-                    .persistent()
-                    .set(&DataKey::Verified(contract_id.clone()), verified);
+                Self::set_verified(env, contract_id, *verified);
 
                 if *verified && !was_verified {
                     let count: u32 = env
