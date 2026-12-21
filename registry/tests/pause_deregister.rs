@@ -17,6 +17,7 @@
 //! | `register_contract` / `register_contracts` | blocked | The pause exists to stop new registry surface mid-incident. |
 //! | `set_categories` | blocked | Rewrites category indexes; same rationale as registration. |
 //! | `deregister` | blocked | Deletes state and rewrites three indexes; could destroy evidence (#474). |
+//! | `set_superseded_by` | blocked | A succession pointer redirects consumers to another contract; changing it mid-incident could be abused, and `deactivate` already lets an owner stop discovery (#465). |
 //! | `renew` | allowed | Pays no fee, adds no surface; blocking it during a long pause would let honest registrations lapse (#469). |
 //! | `deactivate` | allowed | Safe direction only; an owner wanting out during an incident must not be trapped (#473). |
 //! | `withdraw_stake` | allowed | Stakers must not be trapped by the pause. |

@@ -2565,6 +2565,15 @@ impl LuminaRegistry {
         replacement: Address,
     ) -> Result<(), RegistryError> {
         access_control::require_auth(&owner);
+        // Pause guard: reject writes when paused.
+        if env
+            .storage()
+            .instance()
+            .get(&DataKey::Paused)
+            .unwrap_or(false)
+        {
+            return Err(RegistryError::Paused);
+        }
 
         let old_entry: ContractEntry = env
             .storage()
