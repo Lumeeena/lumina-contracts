@@ -2322,6 +2322,15 @@ impl LuminaRegistry {
     ) -> Result<(), RegistryError> {
         let _reentrancy_guard = ReentrancyGuard::enter(&env)?;
         owner.require_auth();
+        // Pause guard: reject writes when paused.
+        if env
+            .storage()
+            .instance()
+            .get(&DataKey::Paused)
+            .unwrap_or(false)
+        {
+            return Err(RegistryError::Paused);
+        }
 
         if entries.is_empty() {
             return Err(RegistryError::InvalidMetadata);
@@ -2552,6 +2561,15 @@ impl LuminaRegistry {
         replacement: Address,
     ) -> Result<(), RegistryError> {
         access_control::require_auth(&owner);
+        // Pause guard: reject writes when paused.
+        if env
+            .storage()
+            .instance()
+            .get(&DataKey::Paused)
+            .unwrap_or(false)
+        {
+            return Err(RegistryError::Paused);
+        }
 
         let old_entry: ContractEntry = env
             .storage()
@@ -2593,6 +2611,15 @@ impl LuminaRegistry {
         label: String,
     ) -> Result<(), RegistryError> {
         access_control::require_auth(&attester);
+        // Pause guard: reject writes when paused.
+        if env
+            .storage()
+            .instance()
+            .get(&DataKey::Paused)
+            .unwrap_or(false)
+        {
+            return Err(RegistryError::Paused);
+        }
 
         if !env
             .storage()
@@ -2657,6 +2684,10 @@ impl LuminaRegistry {
         contract_id: Address,
     ) -> Result<u32, RegistryError> {
         access_control::require_auth(&attester);
+        // Deliberately not guarded by the pause flag: revoking removes a claim
+        // the attester no longer stands behind, and blocking it during an
+        // incident would keep a withdrawn claim visible. See the pause-behaviour
+        // table in `registry/tests/pause_deregister.rs`.
 
         if !env
             .storage()
