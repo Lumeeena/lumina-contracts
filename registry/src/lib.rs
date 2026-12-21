@@ -2615,6 +2615,15 @@ impl LuminaRegistry {
         label: String,
     ) -> Result<(), RegistryError> {
         access_control::require_auth(&attester);
+        // Pause guard: reject writes when paused.
+        if env
+            .storage()
+            .instance()
+            .get(&DataKey::Paused)
+            .unwrap_or(false)
+        {
+            return Err(RegistryError::Paused);
+        }
 
         if !env
             .storage()
