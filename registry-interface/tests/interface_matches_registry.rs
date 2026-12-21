@@ -609,7 +609,7 @@ fn interface_types_match_the_registry() {
          ConfigureRegistrationRateLimit(U32,U32),SetRegistrationFee(I128),\
          ConfigureMinimumStake(I128),WithdrawFromTreasury(I128),MigrateCategory(Category,Category),\
          SetPaused(Bool),SetProposalDeposit(I128),SetAdminWeight(Address,U32),\
-         Batch(Vec<ProposalAction>)",
+         ConfigureProposalRateLimit(U32,U32),Batch(Vec<ProposalAction>)",
     );
 }
 

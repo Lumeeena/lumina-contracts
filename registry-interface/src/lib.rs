@@ -447,7 +447,8 @@ pub enum RegistryError {
     InvalidRateLimit = 22,
     /// The owner is not allowlisted for registration.
     NotAllowlisted = 23,
-    /// The registration rate limit has been exceeded.
+    /// The per-owner registration rate limit, or the per-admin proposal rate
+    /// limit, has been exceeded for the current window.
     RegistrationRateLimited = 24,
     /// Registration fee was not paid.
     InsufficientFee = 25,
@@ -730,6 +731,8 @@ pub enum ProposalAction {
     SetProposalDeposit(i128),
     /// Set the voting weight of `admin` to `weight`.
     SetAdminWeight(Address, u32),
+    /// Set the per-admin proposal limit and ledger window; zero disables it.
+    ConfigureProposalRateLimit(u32, u32),
     /// Execute actions in order in one transaction.
     Batch(Vec<ProposalAction>),
 }
