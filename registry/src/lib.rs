@@ -685,6 +685,19 @@ pub struct RegistrationWindow {
     pub count: u32,
 }
 
+/// When the contract instance's remaining TTL drops below this many ledgers it
+/// is extended. Roughly 30 days at ~6 s per ledger. Capped at half the
+/// network's maximum entry TTL.
+pub const INSTANCE_TTL_THRESHOLD: u32 = 518_400;
+
+/// Number of ledgers the contract instance is extended to. Roughly 180 days,
+/// capped at the network's maximum entry TTL.
+///
+/// The admin set, threshold, pause flag, staking configuration and every
+/// counter live in instance storage. Once its TTL lapses the contract cannot be
+/// invoked until someone restores it.
+pub const INSTANCE_TTL_EXTEND_TO: u32 = 3_110_400;
+
 /// Window after which an unexecuted proposal's deposit can be forfeited to
 /// the treasury by anyone. Measured from the ledger the deposit was taken on.
 /// ~24 days at 6 s per ledger — comfortably past the standard timelock plus
@@ -752,8 +765,10 @@ pub const ALLOWLISTED_TTL_EXTEND_TO: u32 = 3_110_400;
 /// to be restored before it can be read again.
 ///
 /// TTL terms used in the table:
-/// - **instance**: shares the contract instance's TTL. No entrypoint extends it,
-///   so keeping the instance alive is an operator task.
+/// - **instance**: shares the contract instance's TTL. Every state-changing
+///   entrypoint extends it (30d/180d, see `INSTANCE_TTL_THRESHOLD` and
+///   `INSTANCE_TTL_EXTEND_TO`, capped to the network maximum), and anyone can
+///   call `extend_instance_ttl` to keep an idle deployment alive.
 /// - **max**: `extend_persistent_ttl`, which raises a TTL below half the network
 ///   maximum back to the maximum.
 /// - **30d/180d**: below 518,400 ledgers, extended to 3,110,400.
@@ -1041,6 +1056,7 @@ impl LuminaRegistry {
     /// Atomically initialize a new deployment with one bootstrap admin.
     /// The deployment transaction must include that admin's authorization.
     pub fn __constructor(env: Env, bootstrap_admin: Address) {
+        Self::bump_instance_ttl(&env);
         access_control::require_auth(&bootstrap_admin);
         let mut admins = Vec::new(&env);
         admins.push_back(bootstrap_admin.clone());
@@ -1636,6 +1652,7 @@ impl LuminaRegistry {
     /// this proposal, if the proposal has already executed, or if the expiry
     /// window has not yet elapsed.
     pub fn forfeit_stale_proposal_deposit(env: Env, proposal_id: u32) -> Result<(), RegistryError> {
+        Self::bump_instance_ttl(&env);
         let _reentrancy_guard = ReentrancyGuard::enter(&env)?;
         let proposal = Self::load_proposal(&env, proposal_id)?;
         if proposal.executed {
@@ -1798,6 +1815,7 @@ impl LuminaRegistry {
         admin: Address,
         proposal_id: u32,
     ) -> Result<(), RegistryError> {
+        Self::bump_instance_ttl(&env);
         access_control::require_auth(&admin);
         let admins = Self::admin_index(&env);
         access_control::assert_admin(&admins, &admin)?;
@@ -1858,6 +1876,7 @@ impl LuminaRegistry {
         executor: Address,
         proposal_id: u32,
     ) -> Result<(), RegistryError> {
+        Self::bump_instance_ttl(&env);
         let _reentrancy_guard = ReentrancyGuard::enter(&env)?;
         executor.require_auth();
 
@@ -1916,6 +1935,7 @@ impl LuminaRegistry {
         caller: Address,
         contract_id: Address,
     ) -> Result<(), RegistryError> {
+        Self::bump_instance_ttl(&env);
         access_control::require_auth(&caller);
 
         let mut entry: ContractEntry = env
@@ -1980,6 +2000,7 @@ impl LuminaRegistry {
     /// covers the one path it does not — the ledger garbage-collecting an
     /// entry out from under an index that still names it.
     pub fn deregister(env: Env, owner: Address, contract_id: Address) -> Result<(), RegistryError> {
+        Self::bump_instance_ttl(&env);
         access_control::require_auth(&owner);
 
         let entry: ContractEntry = env
@@ -2108,6 +2129,7 @@ impl LuminaRegistry {
     /// repeatedly: a second call with nothing dead removes nothing and
     /// returns 0. Returns the number of references removed.
     pub fn prune_category(env: Env, category: Category) -> u32 {
+        Self::bump_instance_ttl(&env);
         let index = Self::category_index(&env, &category);
         let mut live = Vec::new(&env);
         let mut removed: u32 = 0;
@@ -2142,6 +2164,7 @@ impl LuminaRegistry {
     /// category. Callers that prune categories on a schedule should prune the
     /// global index on the same schedule.
     pub fn prune_all_contracts(env: Env) -> u32 {
+        Self::bump_instance_ttl(&env);
         let all = Self::all_contracts(&env);
         let mut live = Vec::new(&env);
         let mut removed: u32 = 0;
@@ -2196,6 +2219,7 @@ impl LuminaRegistry {
         description: String,
         categories: Vec<Category>,
     ) -> Result<(), RegistryError> {
+        Self::bump_instance_ttl(&env);
         let _reentrancy_guard = ReentrancyGuard::enter(&env)?;
         owner.require_auth();
         // Pause guard: reject writes when paused.
@@ -2319,6 +2343,7 @@ impl LuminaRegistry {
         owner: Address,
         entries: Vec<RegistrationEntry>,
     ) -> Result<(), RegistryError> {
+        Self::bump_instance_ttl(&env);
         let _reentrancy_guard = ReentrancyGuard::enter(&env)?;
         owner.require_auth();
 
@@ -2442,6 +2467,7 @@ impl LuminaRegistry {
         contract_id: Address,
         categories: Vec<Category>,
     ) -> Result<(), RegistryError> {
+        Self::bump_instance_ttl(&env);
         access_control::require_auth(&owner);
         // Pause guard: reject writes when paused.
         if env
@@ -2504,6 +2530,7 @@ impl LuminaRegistry {
         contract_id: Address,
         tags: Vec<String>,
     ) -> Result<(), RegistryError> {
+        Self::bump_instance_ttl(&env);
         access_control::require_auth(&owner);
 
         let entry: ContractEntry = env
@@ -2550,6 +2577,7 @@ impl LuminaRegistry {
         contract_id: Address,
         replacement: Address,
     ) -> Result<(), RegistryError> {
+        Self::bump_instance_ttl(&env);
         access_control::require_auth(&owner);
 
         let old_entry: ContractEntry = env
@@ -2591,6 +2619,7 @@ impl LuminaRegistry {
         contract_id: Address,
         label: String,
     ) -> Result<(), RegistryError> {
+        Self::bump_instance_ttl(&env);
         access_control::require_auth(&attester);
 
         if !env
@@ -2659,6 +2688,7 @@ impl LuminaRegistry {
         attester: Address,
         contract_id: Address,
     ) -> Result<u32, RegistryError> {
+        Self::bump_instance_ttl(&env);
         access_control::require_auth(&attester);
 
         if !env
@@ -2712,6 +2742,7 @@ impl LuminaRegistry {
         contract_id: Address,
         amount: i128,
     ) -> Result<(), RegistryError> {
+        Self::bump_instance_ttl(&env);
         let _reentrancy_guard = ReentrancyGuard::enter(&env)?;
         staker.require_auth();
 
@@ -2810,6 +2841,7 @@ impl LuminaRegistry {
         staker: Address,
         contract_id: Address,
     ) -> Result<i128, RegistryError> {
+        Self::bump_instance_ttl(&env);
         let _reentrancy_guard = ReentrancyGuard::enter(&env)?;
         staker.require_auth();
 
@@ -2900,6 +2932,13 @@ impl LuminaRegistry {
     /// Which build of the registry is live at this address.
     pub fn get_version(_env: Env) -> u32 {
         CONTRACT_VERSION
+    }
+
+    /// Extend the contract instance's TTL. Anyone may call it, so a deployment
+    /// with no other activity can still be kept alive. Every state-changing
+    /// entrypoint does the same on its own.
+    pub fn extend_instance_ttl(env: Env) {
+        Self::bump_instance_ttl(&env);
     }
 
     /// The first admin address.
@@ -3243,6 +3282,7 @@ impl LuminaRegistry {
         slash_index: u32,
         response: String,
     ) -> Result<(), RegistryError> {
+        Self::bump_instance_ttl(&env);
         access_control::require_auth(&owner);
 
         // respond_to_slash is intentionally exempt from the global pause.
@@ -3785,6 +3825,7 @@ impl LuminaRegistry {
     /// Renew a registration, adding EXPIRY_LEDGERS to its expiration.
     /// Only the registered owner can call this.
     pub fn renew(env: Env, owner: Address, contract_id: Address) -> Result<(), RegistryError> {
+        Self::bump_instance_ttl(&env);
         access_control::require_auth(&owner);
 
         let entry: ContractEntry = env
@@ -3859,6 +3900,7 @@ impl LuminaRegistry {
         name: String,
         description: String,
     ) -> Result<(), RegistryError> {
+        Self::bump_instance_ttl(&env);
         access_control::require_auth(&owner);
 
         // update_metadata is blocked while paused. Name and description changes
@@ -3917,6 +3959,7 @@ impl LuminaRegistry {
         contract_id: Address,
         uri: Option<String>,
     ) -> Result<(), RegistryError> {
+        Self::bump_instance_ttl(&env);
         access_control::require_auth(&owner);
 
         let entry: ContractEntry = env
@@ -3971,6 +4014,7 @@ impl LuminaRegistry {
         contract_id: Address,
         new_owner: Address,
     ) -> Result<(), RegistryError> {
+        Self::bump_instance_ttl(&env);
         access_control::require_auth(&owner);
 
         let entry = Self::get_contract(env.clone(), contract_id.clone())?;
@@ -3994,6 +4038,7 @@ impl LuminaRegistry {
         new_owner: Address,
         contract_id: Address,
     ) -> Result<(), RegistryError> {
+        Self::bump_instance_ttl(&env);
         access_control::require_auth(&new_owner);
 
         let entry = Self::get_contract(env.clone(), contract_id.clone())?;
@@ -4012,6 +4057,7 @@ impl LuminaRegistry {
         owner: Address,
         contract_id: Address,
     ) -> Result<(), RegistryError> {
+        Self::bump_instance_ttl(&env);
         access_control::require_auth(&owner);
 
         let entry = Self::get_contract(env.clone(), contract_id.clone())?;
@@ -4046,6 +4092,7 @@ impl LuminaRegistry {
         contract_id: Address,
         new_owner: Address,
     ) -> Result<(), RegistryError> {
+        Self::bump_instance_ttl(&env);
         access_control::require_auth(&caller);
 
         let entry = Self::get_contract(env.clone(), contract_id)?;
@@ -4353,6 +4400,7 @@ impl LuminaRegistry {
         // A configured proposal deposit invokes the token contract. Guard the
         // helper so every proposal entrypoint inherits the same protection.
         let _reentrancy_guard = ReentrancyGuard::enter(env)?;
+        Self::bump_instance_ttl(env);
         let id: u32 = env
             .storage()
             .instance()
@@ -5065,6 +5113,15 @@ impl LuminaRegistry {
         let key = DataKey::ContractTimestamp(contract_id.clone());
         env.storage().persistent().set(&key, &timestamp);
         Self::extend_persistent_ttl(env, &key);
+    }
+
+    /// Extend the contract instance to [`INSTANCE_TTL_EXTEND_TO`] once its
+    /// remaining TTL is under [`INSTANCE_TTL_THRESHOLD`], both capped to fit
+    /// the network's maximum entry TTL.
+    fn bump_instance_ttl(env: &Env) {
+        let extend_to = INSTANCE_TTL_EXTEND_TO.min(env.storage().max_ttl());
+        let threshold = INSTANCE_TTL_THRESHOLD.min(extend_to / 2);
+        env.storage().instance().extend_ttl(threshold, extend_to);
     }
 
     fn extend_persistent_ttl(env: &Env, key: &DataKey) {

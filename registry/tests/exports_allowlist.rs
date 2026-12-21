@@ -44,6 +44,7 @@ const EXPECTED_EXPORTS: &[&str] = &[
     "deactivate",
     "deregister",
     "execute_proposal",
+    "extend_instance_ttl",
     "forfeit_stale_proposal_deposit",
     "get_active_category_count",
     "get_active_contract_count",

@@ -8,6 +8,7 @@ fn cancel_ownership_transfer(owner: Address, contract_id: Address) -> Result<(),
 fn deactivate(caller: Address, contract_id: Address) -> Result<(), RegistryError>
 fn deregister(owner: Address, contract_id: Address) -> Result<(), RegistryError>
 fn execute_proposal(executor: Address, proposal_id: U32) -> Result<(), RegistryError>
+fn extend_instance_ttl()
 fn forfeit_stale_proposal_deposit(proposal_id: U32) -> Result<(), RegistryError>
 fn get_active_category_count(category: Category) -> U32
 fn get_active_contract_count() -> U32
