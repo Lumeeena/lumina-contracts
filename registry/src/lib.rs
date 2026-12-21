@@ -663,9 +663,8 @@ pub enum ProposalAction {
 /// Maximum number of actions in one governance proposal batch.
 pub const MAX_BATCH_ACTIONS: u32 = 10;
 
-/// When a `RegistrationWindow` entry's remaining TTL drops below this many
-/// ledgers it is extended. Roughly 30 days at ~6 s per ledger.
-pub const REGISTRATION_WINDOW_TTL_THRESHOLD: u32 = 518_400;
+/// `RegistrationWindow` follows the [`LONG_LIVED_TTL_THRESHOLD`] policy.
+pub const REGISTRATION_WINDOW_TTL_THRESHOLD: u32 = LONG_LIVED_TTL_THRESHOLD;
 
 /// Minimum number of ledgers a `RegistrationWindow` entry is extended to.
 /// Roughly 180 days. The actual horizon is `max(this, window)`, capped at the
@@ -675,7 +674,7 @@ pub const REGISTRATION_WINDOW_TTL_THRESHOLD: u32 = 518_400;
 /// well past that: once archived, the owner's next registration touches an
 /// archived key, which a real network refuses to invoke until the entry is
 /// restored.
-pub const REGISTRATION_WINDOW_TTL_EXTEND_TO: u32 = 3_110_400;
+pub const REGISTRATION_WINDOW_TTL_EXTEND_TO: u32 = LONG_LIVED_TTL_EXTEND_TO;
 
 /// Fixed-window registration counter for one owner.
 #[contracttype]
@@ -724,23 +723,36 @@ pub struct Proposal {
     pub executor: Option<Address>,
 }
 
-/// When an `Allowlisted` entry's remaining TTL drops below this many ledgers
-/// it is extended. Roughly 30 days at ~6 s per ledger.
-pub const CATEGORIES_TTL_THRESHOLD: u32 = 518_400;
-pub const CATEGORIES_TTL_EXTEND_TO: u32 = 3_110_400;
-pub const STAKE_TTL_THRESHOLD: u32 = 518_400;
-pub const STAKE_TTL_EXTEND_TO: u32 = 3_110_400;
+/// The TTL policy for long-lived persistent entries. When an entry's remaining
+/// TTL drops below [`LONG_LIVED_TTL_THRESHOLD`] ledgers (roughly 30 days at
+/// ~6 s per ledger) it is extended to [`LONG_LIVED_TTL_EXTEND_TO`] (roughly 180
+/// days, comfortably under the network's maximum entry TTL).
+///
+/// This is the one definition of the policy. Each key family below names the
+/// policy it follows, so a new key refers to it instead of copying the numbers.
+pub const LONG_LIVED_TTL_THRESHOLD: u32 = 518_400;
 
-pub const ALLOWLISTED_TTL_THRESHOLD: u32 = 518_400;
+/// Target of the [`LONG_LIVED_TTL_THRESHOLD`] policy.
+pub const LONG_LIVED_TTL_EXTEND_TO: u32 = 3_110_400;
+
+/// `Categories`, `ByCategory`, `Tags` and `Verified` follow the long-lived policy.
+pub const CATEGORIES_TTL_THRESHOLD: u32 = LONG_LIVED_TTL_THRESHOLD;
+pub const CATEGORIES_TTL_EXTEND_TO: u32 = LONG_LIVED_TTL_EXTEND_TO;
+
+/// `Stake` and `Slashes` follow the long-lived policy.
+pub const STAKE_TTL_THRESHOLD: u32 = LONG_LIVED_TTL_THRESHOLD;
+pub const STAKE_TTL_EXTEND_TO: u32 = LONG_LIVED_TTL_EXTEND_TO;
+
+/// `Allowlisted` follows the long-lived policy.
+pub const ALLOWLISTED_TTL_THRESHOLD: u32 = LONG_LIVED_TTL_THRESHOLD;
 
 /// Number of ledgers an `Allowlisted` entry is extended to once it falls under
-/// [`ALLOWLISTED_TTL_THRESHOLD`]. Roughly 180 days, comfortably under the
-/// network's maximum entry TTL.
+/// [`ALLOWLISTED_TTL_THRESHOLD`]. That is [`LONG_LIVED_TTL_EXTEND_TO`].
 ///
 /// Membership is a governance decision. An archived entry reads as "not
 /// allowlisted", so an approved owner would be silently locked out of
 /// registering while permissioned mode is on, until governance re-approves.
-pub const ALLOWLISTED_TTL_EXTEND_TO: u32 = 3_110_400;
+pub const ALLOWLISTED_TTL_EXTEND_TO: u32 = LONG_LIVED_TTL_EXTEND_TO;
 
 /// Storage keys used by the Lumina Registry contract.
 ///
