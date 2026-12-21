@@ -701,7 +701,9 @@ pub const REGISTRATION_WINDOW_TTL_EXTEND_TO: u32 = 3_110_400;
 #[contracttype]
 #[derive(Clone, Debug, PartialEq)]
 pub struct RegistrationWindow {
+    /// Ledger sequence at which the current window opened.
     pub started_at: u32,
+    /// Registrations the owner has made since `started_at`.
     pub count: u32,
 }
 
@@ -718,7 +720,10 @@ pub const PROPOSAL_EXPIRY_LEDGERS: u32 = 345_600;
 #[contracttype]
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProposalDepositRecord {
+    /// Amount taken from the proposer and held by the registry.
     pub amount: i128,
+    /// Ledger sequence at which the deposit was taken. The forfeit window,
+    /// `PROPOSAL_EXPIRY_LEDGERS`, is counted from here.
     pub paid_at: u32,
 }
 
@@ -744,13 +749,20 @@ pub struct Proposal {
     pub executor: Option<Address>,
 }
 
-/// When an `Allowlisted` entry's remaining TTL drops below this many ledgers
-/// it is extended. Roughly 30 days at ~6 s per ledger.
+/// When a `Categories`, `ByCategory`, `Tags` or `Verified` entry's remaining
+/// TTL drops below this many ledgers it is extended. Roughly 30 days at ~6 s
+/// per ledger.
 pub const CATEGORIES_TTL_THRESHOLD: u32 = 518_400;
+/// Number of ledgers those entries are extended to. Roughly 180 days.
 pub const CATEGORIES_TTL_EXTEND_TO: u32 = 3_110_400;
+/// When a `Stake` or `Slashes` entry's remaining TTL drops below this many
+/// ledgers it is extended. Roughly 30 days at ~6 s per ledger.
 pub const STAKE_TTL_THRESHOLD: u32 = 518_400;
+/// Number of ledgers those entries are extended to. Roughly 180 days.
 pub const STAKE_TTL_EXTEND_TO: u32 = 3_110_400;
 
+/// When an `Allowlisted` entry's remaining TTL drops below this many ledgers
+/// it is extended. Roughly 30 days at ~6 s per ledger.
 pub const ALLOWLISTED_TTL_THRESHOLD: u32 = 518_400;
 
 /// Number of ledgers an `Allowlisted` entry is extended to once it falls under
