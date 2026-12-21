@@ -16,6 +16,7 @@
 //! | --- | --- | --- |
 //! | `register_contract` / `register_contracts` | blocked | The pause exists to stop new registry surface mid-incident. |
 //! | `set_categories` | blocked | Rewrites category indexes; same rationale as registration. |
+//! | `set_tags` | blocked | Tags are metadata that consumers filter on; a paused registry should not let new content in (#464). |
 //! | `deregister` | blocked | Deletes state and rewrites three indexes; could destroy evidence (#474). |
 //! | `renew` | allowed | Pays no fee, adds no surface; blocking it during a long pause would let honest registrations lapse (#469). |
 //! | `deactivate` | allowed | Safe direction only; an owner wanting out during an incident must not be trapped (#473). |
