@@ -395,11 +395,14 @@ and cannot reach `Verified`.) Slashes move stake to the
 treasury and record their reason on-chain permanently, so a penalty stays
 auditable long after the stake it was taken from is gone.
 
-**Good standing**, the condition for `withdraw_stake`, is three things: you are
+**Good standing**, the condition for `withdraw_stake`, is four things: you are
 the registered owner, the registration is deactivated (you get collateral back
-by leaving, not while still listed), and no slash has landed within the last
-`SLASH_LOCK_LEDGERS` (~24 h). The lock is what stops an owner emptying the stake
-the moment a first slash reveals they are being watched.
+by leaving, not while still listed), it was deactivated at least
+`UNBONDING_LEDGERS` (~48 h) ago, and no slash has landed within the last
+`SLASH_LOCK_LEDGERS` (~24 h). The slash lock is what stops an owner emptying the
+stake the moment a first slash reveals they are being watched; the unbonding
+window stops an owner deactivating and withdrawing before a slash already
+proposed against them clears the timelock.
 
 Staking is closed until governance runs `propose_configure_staking` to name a
 SEP-41 token (native XLM via its Stellar Asset Contract works) and a treasury.

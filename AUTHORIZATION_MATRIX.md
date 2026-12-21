@@ -114,7 +114,7 @@ out below.
 | Entrypoint | Caller | Notes |
 | --- | --- | --- |
 | `stake` | the staker | The staker does not have to be the registration's owner. Rejected if amount ≤ 0. |
-| `withdraw_stake` | the staker | Registration must be deactivated and the post-slash lock must have elapsed. Partial withdrawals are not supported. Not blocked by the pause flag — stakers already inside must not be trapped. |
+| `withdraw_stake` | the staker | Registration must be deactivated, and both the unbonding window started by deactivation and the post-slash lock must have elapsed. Partial withdrawals are not supported. Not blocked by the pause flag — stakers already inside must not be trapped. |
 
 ## Attester
 
