@@ -3936,10 +3936,10 @@ impl LuminaRegistry {
     /// Only the current registered owner can call this. `owner` must authorize
     /// the call; the host will panic if authorization is absent.
     ///
-    /// **No format validation is performed.** Unlike `register_contract`, this
-    /// entrypoint does not check that `name` or `description` are non-empty or
-    /// within any length limit. Callers are responsible for supplying
-    /// well-formed values.
+    /// The new values are validated exactly as `register_contract` validates
+    /// them (#430): `name` must be non-empty, not entirely whitespace and at
+    /// most [`MAX_NAME_LEN`] bytes, and `description` at most
+    /// [`MAX_DESCRIPTION_LEN`] bytes. Nothing is written when either fails.
     ///
     /// # Arguments
     ///
@@ -3961,6 +3961,7 @@ impl LuminaRegistry {
     /// |-------|-----------|
     /// | [`RegistryError::ContractNotFound`] | No registration exists for `contract_id`. |
     /// | [`RegistryError::NotOwner`] | `owner` is not the address recorded on the registration. |
+    /// | [`RegistryError::InvalidMetadata`] | `name` is empty, blank or longer than [`MAX_NAME_LEN`], or `description` is longer than [`MAX_DESCRIPTION_LEN`]. |
     pub fn update_metadata(
         env: Env,
         owner: Address,
@@ -3989,6 +3990,11 @@ impl LuminaRegistry {
             .ok_or(RegistryError::ContractNotFound)?;
 
         access_control::assert_owner(&owner, &entry.owner)?;
+
+        // Hold an update to the same rules as registration, so an owner cannot
+        // register with a valid name and then replace it with one that
+        // `register_contract` would have refused (#430).
+        Self::validate_contract_metadata(&name, &description)?;
 
         entry.name = name.clone();
         entry.description = description;
