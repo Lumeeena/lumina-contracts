@@ -663,10 +663,6 @@ pub enum ProposalAction {
 /// Maximum number of actions in one governance proposal batch.
 pub const MAX_BATCH_ACTIONS: u32 = 10;
 
-/// When a `RegistrationWindow` entry's remaining TTL drops below this many
-/// ledgers it is extended. Roughly 30 days at ~6 s per ledger.
-pub const REGISTRATION_WINDOW_TTL_THRESHOLD: u32 = 518_400;
-
 /// Minimum number of ledgers a `RegistrationWindow` entry is extended to.
 /// Roughly 180 days. The actual horizon is `max(this, window)`, capped at the
 /// network's maximum entry TTL.
@@ -799,14 +795,14 @@ pub const ALLOWLISTED_TTL_EXTEND_TO: u32 = 3_110_400;
 /// | `RegistrationWindow(Address)` | persistent | `RegistrationWindow`, current window counter | extended on write to the longer of the window and 3,110,400 ledgers |
 /// | `RegistrationFee` | instance | `i128`, zero disables | instance |
 /// | `Tags(Address)` | persistent | `Vec<String>` | 30d/180d on writes and reads; removed by `deregister` |
-/// | `SupersededBy(Address)` | persistent | `Address`, replacement registration | none; removed by `deregister` |
-/// | `Attestations(Address)` | persistent | `Vec<Attestation>` | none; removed by `deregister` |
+/// | `SupersededBy(Address)` | persistent | `Address`, replacement registration | max on writes and reads; removed by `deregister` |
+/// | `Attestations(Address)` | persistent | `Vec<Attestation>` | max on writes and reads; removed by `deregister` |
 /// | `PendingOwner(Address)` | persistent | `Address`, offered new owner | max on propose; removed on accept, cancel, admin transfer or `deregister` |
 /// | `TotalStaked` | instance | `i128`, stake across all registrations | instance |
 /// | `Stakers(Address)` | persistent | `Vec<Address>`, who staked on a registration | none; removed when the stake reaches zero |
 /// | `VerifiedCount` | instance | `u32`, verified registrations | instance |
 /// | `StakedCount` | instance | `u32`, staked registrations | instance |
-/// | `MetadataUri(Address)` | persistent | `String`, off-chain metadata URI | none; removed by clearing the URI, kept after `deregister` |
+/// | `MetadataUri(Address)` | persistent | `String`, off-chain metadata URI | max on writes and reads; removed by clearing the URI, kept after `deregister` |
 /// | `MigrationCursor` | unused | declared, never read or written | |
 /// | `ReentrancyLock` | temporary | `bool`, external call in progress | set and removed within one invocation |
 /// | `Admin` | instance | `Address`, legacy single admin | instance; written by `__constructor`, read by `get_admin` and `transfer_ownership` |
@@ -2575,9 +2571,9 @@ impl LuminaRegistry {
             return Err(RegistryError::Unauthorized);
         }
 
-        env.storage()
-            .persistent()
-            .set(&DataKey::SupersededBy(contract_id.clone()), &replacement);
+        let key = DataKey::SupersededBy(contract_id.clone());
+        env.storage().persistent().set(&key, &replacement);
+        Self::extend_persistent_ttl(&env, &key);
 
         env.events().publish(
             (Symbol::new(&env, "superseded_by"),),
@@ -2625,9 +2621,7 @@ impl LuminaRegistry {
                             created_at,
                         },
                     );
-                    env.storage()
-                        .persistent()
-                        .set(&DataKey::Attestations(contract_id.clone()), &attestations);
+                    Self::set_attestations(&env, &contract_id, &attestations);
                     env.events().publish(
                         (Symbol::new(&env, "attestation_updated"),),
                         (contract_id, attester, recorded),
@@ -2646,9 +2640,7 @@ impl LuminaRegistry {
             label: label.clone(),
             created_at,
         });
-        env.storage()
-            .persistent()
-            .set(&DataKey::Attestations(contract_id.clone()), &attestations);
+        Self::set_attestations(&env, &contract_id, &attestations);
 
         env.events().publish(
             (Symbol::new(&env, "attestation_added"),),
@@ -2687,9 +2679,7 @@ impl LuminaRegistry {
 
         attestations.remove(index);
         let remaining = attestations.len();
-        env.storage()
-            .persistent()
-            .set(&DataKey::Attestations(contract_id), &attestations);
+        Self::set_attestations(&env, &contract_id, &attestations);
 
         env.events().publish(
             (Symbol::new(&env, "attestation_revoked"),),
@@ -3332,14 +3322,8 @@ impl LuminaRegistry {
         Ok(ContractProfile {
             reputation,
             entry,
-            superseded_by: env
-                .storage()
-                .persistent()
-                .get(&DataKey::SupersededBy(contract_id.clone())),
-            metadata_uri: env
-                .storage()
-                .persistent()
-                .get(&DataKey::MetadataUri(contract_id.clone())),
+            superseded_by: Self::superseded_by_of(&env, &contract_id),
+            metadata_uri: Self::metadata_uri_of(&env, &contract_id),
             registered_at_ts: Self::contract_timestamp(&env, &contract_id),
         })
     }
@@ -3361,14 +3345,8 @@ impl LuminaRegistry {
                     if entry.active {
                         result.push_back(ContractProfile {
                             reputation: Self::reputation_of(&env, &contract_id),
-                            superseded_by: env
-                                .storage()
-                                .persistent()
-                                .get(&DataKey::SupersededBy(contract_id.clone())),
-                            metadata_uri: env
-                                .storage()
-                                .persistent()
-                                .get(&DataKey::MetadataUri(contract_id.clone())),
+                            superseded_by: Self::superseded_by_of(&env, &contract_id),
+                            metadata_uri: Self::metadata_uri_of(&env, &contract_id),
                             registered_at_ts: Self::contract_timestamp(&env, &contract_id),
                             entry,
                         });
@@ -3606,14 +3584,8 @@ impl LuminaRegistry {
                     if entry.active {
                         entries.push_back(ContractProfile {
                             reputation: Self::reputation_of(&env, &contract_id),
-                            superseded_by: env
-                                .storage()
-                                .persistent()
-                                .get(&DataKey::SupersededBy(contract_id.clone())),
-                            metadata_uri: env
-                                .storage()
-                                .persistent()
-                                .get(&DataKey::MetadataUri(contract_id.clone())),
+                            superseded_by: Self::superseded_by_of(&env, &contract_id),
+                            metadata_uri: Self::metadata_uri_of(&env, &contract_id),
                             registered_at_ts: env
                                 .storage()
                                 .persistent()
@@ -3701,14 +3673,8 @@ impl LuminaRegistry {
                     let reputation = Self::reputation_of(&env, &contract_id);
                     let profile = ContractProfile {
                         reputation: reputation.clone(),
-                        metadata_uri: env
-                            .storage()
-                            .persistent()
-                            .get(&DataKey::MetadataUri(contract_id.clone())),
-                        superseded_by: env
-                            .storage()
-                            .persistent()
-                            .get(&DataKey::SupersededBy(contract_id.clone())),
+                        metadata_uri: Self::metadata_uri_of(&env, &contract_id),
+                        superseded_by: Self::superseded_by_of(&env, &contract_id),
                         registered_at_ts: env
                             .storage()
                             .persistent()
@@ -3951,9 +3917,9 @@ impl LuminaRegistry {
         }
 
         if let Some(u) = uri {
-            env.storage()
-                .persistent()
-                .set(&DataKey::MetadataUri(contract_id.clone()), &u);
+            let key = DataKey::MetadataUri(contract_id.clone());
+            env.storage().persistent().set(&key, &u);
+            Self::extend_persistent_ttl(&env, &key);
         } else {
             env.storage()
                 .persistent()
@@ -4097,6 +4063,24 @@ impl LuminaRegistry {
             (Symbol::new(env, "ownership_transferred"),),
             (contract_id, previous_owner, new_owner),
         );
+    }
+
+    fn superseded_by_of(env: &Env, contract_id: &Address) -> Option<Address> {
+        let key = DataKey::SupersededBy(contract_id.clone());
+        let value = env.storage().persistent().get::<DataKey, Address>(&key);
+        if value.is_some() {
+            Self::extend_persistent_ttl(env, &key);
+        }
+        value
+    }
+
+    fn metadata_uri_of(env: &Env, contract_id: &Address) -> Option<String> {
+        let key = DataKey::MetadataUri(contract_id.clone());
+        let value = env.storage().persistent().get::<DataKey, String>(&key);
+        if value.is_some() {
+            Self::extend_persistent_ttl(env, &key);
+        }
+        value
     }
 
     fn verified_of(env: &Env, contract_id: &Address) -> bool {
@@ -4976,10 +4960,23 @@ impl LuminaRegistry {
     }
 
     fn attestations_of(env: &Env, contract_id: &Address) -> Vec<Attestation> {
-        env.storage()
+        let key = DataKey::Attestations(contract_id.clone());
+        let stored = env
+            .storage()
             .persistent()
-            .get(&DataKey::Attestations(contract_id.clone()))
-            .unwrap_or(Vec::new(env))
+            .get::<DataKey, Vec<Attestation>>(&key);
+        if stored.is_some() {
+            Self::extend_persistent_ttl(env, &key);
+        }
+        stored.unwrap_or(Vec::new(env))
+    }
+
+    /// Write a registration's attestations and extend the entry's TTL. An
+    /// archived entry reads as "no attestations", so every write goes here.
+    fn set_attestations(env: &Env, contract_id: &Address, attestations: &Vec<Attestation>) {
+        let key = DataKey::Attestations(contract_id.clone());
+        env.storage().persistent().set(&key, attestations);
+        Self::extend_persistent_ttl(env, &key);
     }
 
     fn slash_history(env: &Env, contract_id: &Address) -> Vec<SlashRecord> {
@@ -5019,6 +5016,9 @@ impl LuminaRegistry {
         Self::extend_persistent_ttl(env, &key);
     }
 
+    /// Raise a persistent entry's TTL to the network maximum once it falls
+    /// below half of it. The thresholds are derived from `max_ttl` here on
+    /// purpose; there are no separate persistent-TTL constants to keep in step.
     fn extend_persistent_ttl(env: &Env, key: &DataKey) {
         let max_ttl = env.storage().max_ttl();
         env.storage()
