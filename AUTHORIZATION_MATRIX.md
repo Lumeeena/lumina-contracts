@@ -32,8 +32,39 @@ exported function list; this file pins what each of those functions requires.
   something that any party is free to advance (ledger extensions, pruning
   expired entries, executing a proposal that already passed).
 
-The pause flag (`Paused`) blocks every write entrypoint when set. It does
-**not** block reads or `execute_proposal`.
+The pause flag (`Paused`) blocks the write entrypoints that add new registry
+surface or destroy state — registration (single and batch), category edits, and
+`deregister`. It does **not** block reads, `execute_proposal`, or the rest of
+the governance and maintenance surface (`propose_*`, `approve_proposal`,
+`prune_category`, `prune_all_contracts`,
+`forfeit_stale_proposal_deposit`), because a pause with no exit path would be
+permanent.
+
+Owner writes that only touch an existing registration in the safe direction
+are also exempt, for the same reason `withdraw_stake` is: a pause must not trap
+owners who are already inside the registry. `renew` stays open so a long pause
+cannot let an honest registration lapse, and `deactivate` stays open so an
+owner who wants out during an incident can leave immediately. `deregister` is
+the exception — it deletes state and rewrites three indexes, which could
+destroy evidence an investigation under a pause exists to protect.
+
+Pause behaviour per entrypoint (pinned by the tests in
+`registry/tests/pause_staking.rs`, `pause_owner_writes.rs`,
+`pause_deregister.rs`, and `pause_governance_maintenance.rs`):
+
+| Entrypoint | Blocked while paused? |
+| --- | --- |
+| `register_contract`, `register_contracts` | yes |
+| `set_categories` | yes |
+| `deregister` | yes — deletion could destroy incident evidence |
+| `stake` | yes |
+| `renew` | no — blocking it during a long pause would let honest registrations lapse |
+| `deactivate` | no — the safe direction; owners must not be trapped |
+| `withdraw_stake` | no — stakers must not be trapped |
+| reads | no — indexers must not go blind |
+| `propose_*`, `approve_proposal`, `execute_proposal` | no — otherwise a pause has no exit path |
+| `prune_category`, `prune_all_contracts`, `forfeit_stale_proposal_deposit` | no — permissionless cleanup keeps working during an incident |
+
 
 ## Governance proposals
 
@@ -58,8 +89,9 @@ executes. Exceptions are called out in the "Notes" column.
 | `propose_set_registration_fee` | admin | Negative fee rejected; zero disables. |
 | `propose_configure_minimum_stake` | admin | Negative minimum rejected; zero disables. |
 | `propose_withdraw_from_treasury` | admin | |
-| `propose_set_paused` | admin | Pause blocks every writer; `execute_proposal` and reads keep working. |
+| `propose_set_paused` | admin | Pause blocks writers that add surface or destroy state (`register_*`, `set_categories`, `deregister`, `stake`); everything needed to unpause keeps working. |
 | `propose_set_admin_weight` | admin | Weight of 0 rejected — remove the admin instead. |
+| `propose_set_proposal_deposit` | admin | Sets the deposit amount required to submit a proposal; requires admin threshold. |
 
 ## Admin direct
 
@@ -74,6 +106,7 @@ executes. Exceptions are called out in the "Notes" column.
 | `execute_proposal` | anyone | Caller only has to `require_auth` so their fees are charged. The proposal must already have reached threshold and cleared timelock. |
 | `prune_category` | anyone | Compacts an expired slot out of a category index. |
 | `prune_all_contracts` | anyone | Same, for the global list. |
+| `forfeit_stale_proposal_deposit` | anyone | Claims/forfeits the deposit on an expired, unexecuted proposal after expiry. |
 
 ## Owner
 
@@ -86,9 +119,9 @@ out below.
 | --- | --- | --- |
 | `register_contract` | owner | The caller becomes the owner of the new entry. |
 | `register_contracts` | owner | Batched form of `register_contract`. The owner owns every entry in the batch. |
-| `deactivate` | owner | Instant for the owner; admins go through `propose_deactivate`. |
-| `renew` | owner | Moves the registration's expiry forward. |
-| `deregister` | owner | The registration must be deactivated and hold no stake first. |
+| `deactivate` | owner | Instant for the owner; admins go through `propose_deactivate`. Exempt from the pause. |
+| `renew` | owner | Moves the registration's expiry forward. Exempt from the pause. |
+| `deregister` | owner | The registration must be deactivated and hold no stake first. Blocked while paused — deletion could destroy incident evidence. |
 | `set_categories` | owner | |
 | `set_tags` | owner | |
 | `set_superseded_by` | owner | Flags an entry as superseded by another; the referenced entry must exist. |

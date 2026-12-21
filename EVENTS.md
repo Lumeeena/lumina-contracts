@@ -22,14 +22,15 @@ Events are the integration surface for downstream consumers, serving as the inte
 | `categories_updated` | `(contract_id: Address, owner: Address, categories: Vec<String>)` | When a contract's categories are updated by its owner or manager. | Indexer, History | `set_categories_moves_a_registration_between_categories` |
 | `tags_updated` | `(contract_id: Address, owner: Address, tags_len: u32)` | When a contract's tags are updated by its owner or manager. | History | `tags_are_updated_and_returned` |
 | `metadata_updated` | `(contract_id: Address, owner: Address, name: String)` | When the contract's metadata (name) is updated by the owner or manager. | Indexer, History | `update_metadata_succeeds_with_real_owner_signature` |
+| `attestation_added` | `(contract_id: Address, attester: Address, label: String)` | When an address adds its first attestation for a registration. Updating an existing attestation emits `attestation_updated`. | | `attestation_added_event_payload` |
 | `contract_renewed` | `(contract_id: Address, owner: Address, new_expiry: u32)` | When the owner renews a registration. | History | |
 | `contract_expired` | `(contract_id: Address, owner: Address, previous_expiry: u32)` | Only from `renew`, when the registration had already expired. | History | |
 | `ownership_transfer_proposed` | `(contract_id: Address, owner: Address, new_owner: Address)` | When the owner offers the registration to a new address. | History | `ownership_transfer_proposed_and_canceled_events_are_emitted` |
 | `ownership_transfer_canceled` | `(contract_id: Address, owner: Address)` | When the owner withdraws a pending offer. | History | `ownership_transfer_proposed_and_canceled_events_are_emitted` |
 | `ownership_transferred`| `(contract_id: Address, previous_owner: Address, new_owner: Address)` | When the contract's ownership is transferred to a new address. | History | `ownership_transfer_preserves_stake_and_verification` |
 | `stake_deposited` | `(contract_id: Address, owner: Address, amount: i128, total_staked: i128)` | When the owner deposits tokens to top up their stake. | History | `stake_tops_up_an_existing_stake` |
-| `stake_withdrawn` | `(contract_id: Address, owner: Address, total_staked: i128)` | When the owner withdraws their staked tokens after deactivation. | History | `withdraw_returns_the_full_stake_once_the_owner_has_deactivated` |
-| `stake_slashed` | `(contract_id: Address, amount: i128, reason: String, treasury: Address, treasury_amount: i128, staker_pool_amount: i128)` | When governance slashes a contract's stake for a violation. The amount is split between the treasury and the staker reward pool according to the governance-set slash split. | History | `slash_splits_between_treasury_and_staker_pool` |
+| `stake_withdrawn` | `(contract_id: Address, owner: Address, total_staked: i128)` | When the owner withdraws their staked tokens after deactivation. | History | `stake_withdrawn_emits_expected_payload` |
+| `stake_slashed` | `(contract_id: Address, amount: i128, reason: String, treasury: Address)` | When governance slashes a contract's stake for a violation. | History | `stake_slashed_emits_expected_payload` |
 | `slash_split_configured` | `(treasury_bps: u32, staker_bps: u32)` | When governance changes the split of slashed funds between the treasury and the staker reward pool. | History | `slash_split_can_be_changed_by_treasury_bps` |
 | `reward_claimed` | `(staker: Address, amount: i128, pool_remaining: i128)` | When a staker claims their share of the staker reward pool. | History | `staker_can_claim_a_share_of_a_slash` |
 | `verification_set` | `(contract_id: Address, verified: bool)` | When governance grants or revokes verified status for a contract. | History | `governance_can_attest_and_later_revoke_verification` |
@@ -37,13 +38,15 @@ Events are the integration surface for downstream consumers, serving as the inte
 | `all_contracts_pruned` | `(removed: u32,)` | When dead references in the global index are cleaned up. | | `contract_count_is_live_and_total_registered_is_lifetime` |
 | `registry_upgraded` | `(new_wasm_hash: BytesN<32>, version: u32)` | When the registry contract's WASM is upgraded. | | `upgrade_carries_admin_across_swap` |
 | `admin_added` | `(new_admin: Address,)` | When a new governance admin is added via executed proposal. | | `propose_add_admin_adds_a_new_admin` |
-| `admin_removed` | `(admin_to_remove: Address,)` | When a governance admin is removed via executed proposal. | | `propose_remove_admin_removes_the_admin` |
+| `admin_removed` | `(admin_to_remove: Address,)` | When a governance admin is removed via executed proposal. | | `admin_removed_event_payload` |
+| `admin_weight_set` | `(admin: Address, weight: u32)` | When an admin's voting weight is set via executed proposal. | | `admin_weight_set_event_payload` |
 | `threshold_changed` | `(new_threshold: u32,)` | When the multisig approval threshold is changed. | | `propose_change_threshold_changes_the_threshold` |
 | `staking_configured` | `(token_id: Address, treasury: Address, decimals: u32)` | When governance configures the staking token and treasury. | | `configure_staking_records_token_and_treasury` |
 | `allowlist_mode_changed` | `(enabled: bool,)` | When governance enables or disables the owner allowlist. | | `allowlist_mode_can_be_toggled` |
 | `owner_allowlisted` | `(owner: Address, allowed: bool)` | When governance adds or removes an owner from the allowlist. | | `owner_can_be_added_to_allowlist` |
 | `registration_rate_limit_changed` | `(limit: u32, window: u32)` | When governance updates the rate limit parameters. | | `registration_rate_limit_can_be_changed` |
 | `registration_fee_set` | `(fee: i128,)` | When governance sets a flat fee for new registrations. | | `registration_fee_can_be_set` |
+| `treasury_withdrawn` | `(amount: i128,)` | When governance executes a treasury withdrawal proposal. | History | `treasury_withdrawn_emits_expected_payload` |
 
 ## Slash Economics
 

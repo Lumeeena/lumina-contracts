@@ -298,12 +298,100 @@ fn admin_added_event_is_emitted() {
     assert_event_emitted(&env, &client.address, "admin_added");
 }
 
+// ─── attestation_added ──────────────────────────────────────────────────────
+
+#[test]
+fn attestation_added_event_payload() {
+    let (env, client, _admin) = setup();
+    let (_owner, target) = register_sample(&env, &client);
+    let attester = Address::generate(&env);
+    let label = soroban_sdk::String::from_str(&env, "audited");
+
+    client.attest(&attester, &target, &label);
+
+    let sym = Symbol::new(&env, "attestation_added");
+    let found = env.events().all().iter().any(|(emitter, topics, data)| {
+        emitter == client.address
+            && topics.len() == 1
+            && topics
+                .get(0)
+                .and_then(|topic| Symbol::try_from_val(&env, &topic).ok())
+                == Some(sym.clone())
+            && <(Address, Address, soroban_sdk::String)>::try_from_val(&env, &data)
+                .map(|(event_contract, event_attester, event_label)| {
+                    event_contract == target && event_attester == attester && event_label == label
+                })
+                .unwrap_or(false)
+    });
+    assert!(
+        found,
+        "expected attestation_added topic and payload (contract, attester, label)"
+    );
+}
+
 // ─── admin_removed ──────────────────────────────────────────────────────────
 
-// Note: admin_removed requires adding an admin first, then removing them.
-// This involves two proposal executions with ledger advances, which can
-// cause storage archival. The event is tested indirectly through the
-// governance tests in the main test suite.
+#[test]
+fn admin_removed_event_payload() {
+    let (env, client, admin) = setup();
+    let new_admin = Address::generate(&env);
+
+    let add_pid = client.propose_add_admin(&admin, &new_admin);
+    client.approve_proposal(&admin, &add_pid);
+    advance_ledger(&env, lumina_registry::TIMELOCK_LEDGERS);
+    client.execute_proposal(&admin, &add_pid);
+
+    let remove_pid = client.propose_remove_admin(&admin, &new_admin);
+    client.approve_proposal(&admin, &remove_pid);
+    advance_ledger(&env, lumina_registry::TIMELOCK_LEDGERS);
+    client.execute_proposal(&admin, &remove_pid);
+
+    let sym = Symbol::new(&env, "admin_removed");
+    let found = env.events().all().iter().any(|(emitter, topics, data)| {
+        emitter == client.address
+            && topics.len() == 1
+            && topics
+                .get(0)
+                .and_then(|topic| Symbol::try_from_val(&env, &topic).ok())
+                == Some(sym.clone())
+            && <(Address,)>::try_from_val(&env, &data)
+                .map(|(removed_admin,)| removed_admin == new_admin)
+                .unwrap_or(false)
+    });
+    assert!(
+        found,
+        "expected admin_removed topic and payload (admin_to_remove,)"
+    );
+}
+
+// ─── admin_weight_set ───────────────────────────────────────────────────────
+
+#[test]
+fn admin_weight_set_event_payload() {
+    let (env, client, admin) = setup();
+    let new_weight = 3;
+    let pid = client.propose_set_admin_weight(&admin, &admin, &new_weight);
+    client.approve_proposal(&admin, &pid);
+    advance_ledger(&env, lumina_registry::TIMELOCK_LEDGERS);
+    client.execute_proposal(&admin, &pid);
+
+    let sym = Symbol::new(&env, "admin_weight_set");
+    let found = env.events().all().iter().any(|(emitter, topics, data)| {
+        emitter == client.address
+            && topics.len() == 1
+            && topics
+                .get(0)
+                .and_then(|topic| Symbol::try_from_val(&env, &topic).ok())
+                == Some(sym.clone())
+            && <(Address, u32)>::try_from_val(&env, &data)
+                .map(|(weighted_admin, weight)| weighted_admin == admin && weight == new_weight)
+                .unwrap_or(false)
+    });
+    assert!(
+        found,
+        "expected admin_weight_set topic and payload (admin, weight)"
+    );
+}
 
 // ─── threshold_changed ──────────────────────────────────────────────────────
 
@@ -397,3 +485,112 @@ fn registration_fee_set_event_is_emitted() {
 // Note: staking_configured requires a real token contract for the `decimals()`
 // call during proposal execution. The event is tested indirectly through the
 // staking tests in the main test suite.
+
+// ─── slash_response_added ───────────────────────────────────────────────────
+// Consumer: Indexer
+
+#[test]
+fn slash_response_added_event_payload() {
+    let (env, client, admin) = setup();
+    let (owner, target) = register_sample(&env, &client);
+    let reason = soroban_sdk::String::from_str(&env, "misbehavior");
+    let pid = client.propose_slash_reputation(&admin, &target, &10, &reason);
+    client.approve_proposal(&admin, &pid);
+    advance_ledger(&env, lumina_registry::TIMELOCK_LEDGERS);
+    client.execute_proposal(&admin, &pid);
+
+    let reply = soroban_sdk::String::from_str(&env, "resolved");
+    client.respond_to_slash(&owner, &target, &0, &reply);
+
+    assert_event_emitted(&env, &client.address, "slash_response_added");
+    let sym = Symbol::new(&env, "slash_response_added");
+    let found = env.events().all().iter().any(|(emitter, topics, data)| {
+        emitter == client.address
+            && topics.iter().any(|t| Symbol::try_from_val(&env, &t).map(|s| s == sym).unwrap_or(false))
+            && <(Address, u32, Address)>::try_from_val(&env, &data)
+                .map(|(c, idx, resp)| c == target && idx == 0 && resp == owner)
+                .unwrap_or(false)
+    });
+    assert!(found, "expected slash_response_added payload (contract, slash_index, responder)");
+}
+
+// ─── proposal_deposit_set ───────────────────────────────────────────────────
+// Consumer: Indexer
+
+#[test]
+fn proposal_deposit_set_event_payload() {
+    let (env, client, admin) = setup();
+    let new_deposit: i128 = 500;
+    let pid = client.propose_set_proposal_deposit(&admin, &new_deposit);
+    client.approve_proposal(&admin, &pid);
+    advance_ledger(&env, lumina_registry::TIMELOCK_LEDGERS);
+    client.execute_proposal(&admin, &pid);
+
+    assert_event_emitted(&env, &client.address, "proposal_deposit_set");
+    let sym = Symbol::new(&env, "proposal_deposit_set");
+    let found = env.events().all().iter().any(|(emitter, topics, data)| {
+        emitter == client.address
+            && topics.iter().any(|t| Symbol::try_from_val(&env, &t).map(|s| s == sym).unwrap_or(false))
+            && <(i128,)>::try_from_val(&env, &data)
+                .map(|(amt,)| amt == new_deposit)
+                .unwrap_or(false)
+    });
+    assert!(found, "expected proposal_deposit_set payload (amount,)");
+}
+
+// ─── proposal_deposit_refunded ──────────────────────────────────────────────
+// Consumer: Indexer
+
+#[test]
+fn proposal_deposit_refunded_event_payload() {
+    let (env, client, admin) = setup();
+    let deposit: i128 = 250;
+    let set_pid = client.propose_set_proposal_deposit(&admin, &deposit);
+    client.approve_proposal(&admin, &set_pid);
+    advance_ledger(&env, lumina_registry::TIMELOCK_LEDGERS);
+    client.execute_proposal(&admin, &set_pid);
+
+    let pid = client.propose_set_rate_limit(&admin, &5, &100);
+    client.approve_proposal(&admin, &pid);
+    advance_ledger(&env, lumina_registry::TIMELOCK_LEDGERS);
+    client.execute_proposal(&admin, &pid);
+
+    assert_event_emitted(&env, &client.address, "proposal_deposit_refunded");
+    let sym = Symbol::new(&env, "proposal_deposit_refunded");
+    let found = env.events().all().iter().any(|(emitter, topics, data)| {
+        emitter == client.address
+            && topics.iter().any(|t| Symbol::try_from_val(&env, &t).map(|s| s == sym).unwrap_or(false))
+            && <(u32, Address, i128)>::try_from_val(&env, &data)
+                .map(|(id, proposer, amt)| id == pid && proposer == admin && amt == deposit)
+                .unwrap_or(false)
+    });
+    assert!(found, "expected proposal_deposit_refunded payload (proposal_id, proposer, amount)");
+}
+
+// ─── proposal_deposit_forfeited ─────────────────────────────────────────────
+// Consumer: Indexer
+
+#[test]
+fn proposal_deposit_forfeited_event_payload() {
+    let (env, client, admin) = setup();
+    let deposit: i128 = 250;
+    let set_pid = client.propose_set_proposal_deposit(&admin, &deposit);
+    client.approve_proposal(&admin, &set_pid);
+    advance_ledger(&env, lumina_registry::TIMELOCK_LEDGERS);
+    client.execute_proposal(&admin, &set_pid);
+
+    let pid = client.propose_set_rate_limit(&admin, &5, &100);
+    advance_ledger(&env, lumina_registry::TIMELOCK_LEDGERS * 10);
+    client.forfeit_stale_proposal_deposit(&pid);
+
+    assert_event_emitted(&env, &client.address, "proposal_deposit_forfeited");
+    let sym = Symbol::new(&env, "proposal_deposit_forfeited");
+    let found = env.events().all().iter().any(|(emitter, topics, data)| {
+        emitter == client.address
+            && topics.iter().any(|t| Symbol::try_from_val(&env, &t).map(|s| s == sym).unwrap_or(false))
+            && <(u32, Address, i128)>::try_from_val(&env, &data)
+                .map(|(id, _treasury, amt)| id == pid && amt == deposit)
+                .unwrap_or(false)
+    });
+    assert!(found, "expected proposal_deposit_forfeited payload (proposal_id, treasury, amount)");
+}
