@@ -663,10 +663,6 @@ pub enum ProposalAction {
 /// Maximum number of actions in one governance proposal batch.
 pub const MAX_BATCH_ACTIONS: u32 = 10;
 
-/// When a `RegistrationWindow` entry's remaining TTL drops below this many
-/// ledgers it is extended. Roughly 30 days at ~6 s per ledger.
-pub const REGISTRATION_WINDOW_TTL_THRESHOLD: u32 = 518_400;
-
 /// Minimum number of ledgers a `RegistrationWindow` entry is extended to.
 /// Roughly 180 days. The actual horizon is `max(this, window)`, capped at the
 /// network's maximum entry TTL.
@@ -5020,6 +5016,9 @@ impl LuminaRegistry {
         Self::extend_persistent_ttl(env, &key);
     }
 
+    /// Raise a persistent entry's TTL to the network maximum once it falls
+    /// below half of it. The thresholds are derived from `max_ttl` here on
+    /// purpose; there are no separate persistent-TTL constants to keep in step.
     fn extend_persistent_ttl(env: &Env, key: &DataKey) {
         let max_ttl = env.storage().max_ttl();
         env.storage()
