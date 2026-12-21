@@ -95,7 +95,7 @@ sitting on the approval button.
 | `ConfigureMinimumStake(i128)` | Confirm the figure is denominated in the stake token's smallest unit; a wrong-decimal minimum stake has excluded registrations in every other deployment that has made that mistake. |
 | `WithdrawFromTreasury(i128)` | Is the withdrawal destination on the public treasury-recipient allowlist? If no public allowlist exists yet, insist on one first. |
 | `SetVerified(addr, bool)` | Verified status is a public claim by the admin set about an off-chain party. Confirm the attestation document is in the ticket. |
-| `Slash(addr, amount, reason)` | Read the `SLASH_RESPONSE_EXAMPLES.md` playbook; confirm the evidence is attached and the amount matches the public slash-schedule. |
+| `Slash(addr, amount, reason)` | Read the `docs/SLASH_RESPONSE_EXAMPLES.md` playbook; confirm the evidence is attached and the amount matches the public slash-schedule. |
 
 Timeline expectation: five business days minimum, except for a `SetPaused(true)`
 emergency which is designed to be fast. Any high-risk proposal moving
@@ -228,7 +228,7 @@ Avoid this state at all costs by keeping the rotation batches atomic.
 | A proposal won't execute | `registry/src/lib.rs` → `execute_proposal` error codes; `ERROR_PATH_TESTS.md`. |
 | Monitoring is quiet / loud | `EVENTS.md` → the event name you expect; cross-check against the status dashboard. |
 | An upgrade is about to ship | #243 testnet upgrade simulation; `scripts/testnet_upgrade_sim.sh`; `DEPLOY.md` release-gate section. |
-| A slash is in progress | `SLASH_RESPONSE_EXAMPLES.md` + `SLASH_RESPONSE_IMPLEMENTATION.md`. |
+| A slash is in progress | `docs/SLASH_RESPONSE_EXAMPLES.md` + `docs/SLASH_RESPONSE_IMPLEMENTATION.md`. |
 | Governance is frozen | `GOVERNANCE_RECOVERY.md`. |
 | The registry has multiple pending proposals that conflict | §3.4 counter-proposals. |
 

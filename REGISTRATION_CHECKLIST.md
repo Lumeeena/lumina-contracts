@@ -63,7 +63,7 @@ by a single admin:
 
 - **Verify or un-verify** your registration (`propose_set_verified`).
 - **Slash** some of your stake and mark a `SlashRecord` against you
-  (`propose_slash`). This is permanent. See `SLASH_PROJECT_RESPONSE.md`.
+  (`propose_slash`). This is permanent. See `docs/SLASH_PROJECT_RESPONSE.md`.
 - **Deactivate** your entry (`propose_deactivate`). Stops discovery; you can
   re-register after resolving.
 - **Pause the whole registry** (`propose_set_paused`). Everything is
@@ -117,7 +117,7 @@ later.
 - [ ] If you intend to stake, you know the current minimum and have enough
       balance in the configured token (`get_configured_staking_token`,
       `get_minimum_stake`).
-- [ ] You have read `SLASH_PROJECT_RESPONSE.md` so you know what happens if
+- [ ] You have read `docs/SLASH_PROJECT_RESPONSE.md` so you know what happens if
       things go wrong.
 - [ ] You can commit to monitoring slash events and keeping metadata and TTL
       current for as long as the registration is live.
@@ -125,6 +125,6 @@ later.
 ## Related
 
 - `DEPLOY.md` — the commands referenced above.
-- `SLASH_PROJECT_RESPONSE.md` — if your registration is ever slashed.
+- `docs/SLASH_PROJECT_RESPONSE.md` — if your registration is ever slashed.
 - `GOVERNANCE_PLAYBOOK.md` — how governance decides.
 - `EVENTS.md` — the events your project can subscribe to.

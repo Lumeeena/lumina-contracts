@@ -103,7 +103,7 @@ out below.
 | `set_superseded_by` | owner | Flags an entry as superseded by another; the referenced entry must exist. |
 | `update_metadata` | owner | Refused with `Paused` while the pause flag is set. |
 | `update_metadata_uri` | owner | |
-| `respond_to_slash` | owner | One response per slash record. See `SLASH_PROJECT_RESPONSE.md`. Deliberately exempt from the pause flag — the right of reply stays open while paused. |
+| `respond_to_slash` | owner | One response per slash record. See `docs/SLASH_PROJECT_RESPONSE.md`. Deliberately exempt from the pause flag — the right of reply stays open while paused. |
 | `propose_ownership_transfer` | owner | Changes nothing until the offer is accepted. |
 | `cancel_ownership_transfer` | owner | |
 | `accept_ownership` | the pending owner | |
