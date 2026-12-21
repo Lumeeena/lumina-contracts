@@ -6,6 +6,7 @@ This directory contains automation scripts for deploying and maintaining the Lum
 
 - **[deploy.sh](#deploysh)** - Automated deployment with wasm hash tracking and rollback capability
 - **[generate-bindings.sh](#generate-bindingssh)** - Generate TypeScript bindings from the registry contract
+- **[build-v7-fixture.sh](../registry/tests/fixtures/v7/README.md)** - Rebuild the frozen version 7 upgrade-test fixture, or verify it with `--check`
 
 ---
 

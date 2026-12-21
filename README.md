@@ -523,6 +523,11 @@ byte-compatible so the upgrade tests prove that independently written v2 types
 decode v1 storage. `cargo test` compares its type definitions field-for-field
 against `registry/src/lib.rs` and fails CI when they diverge.
 
+The opposite direction, today's code reading storage an earlier release wrote,
+is covered by `registry/tests/upgrade_from_v7.rs`. It upgrades a frozen version 7
+deployment, rebuilt with `scripts/build-v7-fixture.sh`. See
+[registry/tests/fixtures/v7](./registry/tests/fixtures/v7/README.md).
+
 ## Deploying
 
 Deployed on **testnet** at:

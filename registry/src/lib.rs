@@ -84,8 +84,8 @@
 //! host frame rollback clears it on any trap or panic.
 
 use soroban_sdk::{
-    contract, contracterror, contractimpl, contracttype, token, Address, BytesN, Env, String,
-    Symbol, Vec,
+    contract, contracterror, contractimpl, contracttype, token, Address, BytesN, Env, Map, String,
+    Symbol, TryFromVal, Val, Vec,
 };
 
 extern crate alloc;
@@ -203,6 +203,8 @@ const PERSISTENT_TTL_BUMP: u32 = 518_400;
 /// | 29 | `OverlappingAddress` | Token or treasury address overlaps with a registered contract. | Use distinct addresses for staking config. |
 /// | 47 | `ReentrantCall` | A reentrant call entered a guarded external-call entrypoint while another external call was already in progress. | Do not reenter the registry from an external token callback; wait for the outer call to complete. |
 /// | 48 | `NoPendingTransfer` | No ownership transfer is pending for this registration. | Propose one first with `propose_ownership_transfer`. |
+/// | 49 | `InvalidProposalDeposit` | The proposal deposit amount is negative. | Pass zero (to disable) or a positive amount. |
+/// | 50 | `ProposalDepositNotForfeitable` | The deposit cannot be forfeited: the proposal has already executed, no deposit record exists, or the expiry window has not yet elapsed. | Wait until `paid_at + PROPOSAL_EXPIRY_LEDGERS` has passed and retry. |
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
 #[repr(u32)]
@@ -317,6 +319,8 @@ pub enum RegistryError {
     NoPendingTransfer = 48,
     /// The proposal deposit amount is negative.
     InvalidProposalDeposit = 49,
+    /// The deposit cannot be forfeited: the proposal already executed, no
+    /// deposit record exists, or the expiry window has not yet elapsed.
     /// `forfeit_stale_proposal_deposit` was called before the proposal's
     /// expiry window elapsed, or the proposal has no deposit to forfeit.
     ProposalDepositNotForfeitable = 50,
@@ -2764,7 +2768,7 @@ impl LuminaRegistry {
 
         Self::validate_positive_amount(amount)?;
 
-        let _entry: ContractEntry = env
+        let entry: ContractEntry = env
             .storage()
             .persistent()
             .get(&DataKey::Contract(contract_id.clone()))
@@ -2778,6 +2782,7 @@ impl LuminaRegistry {
             &amount,
         );
 
+        Self::credit_owner_only_stake(&env, &contract_id, &entry.owner);
         let old_stake = Self::stake_of(&env, &contract_id);
         let staked = old_stake + amount;
         Self::set_stake(&env, &contract_id, staked);
@@ -2863,6 +2868,7 @@ impl LuminaRegistry {
             return Err(RegistryError::StakeLocked);
         }
 
+        Self::credit_owner_only_stake(&env, &contract_id, &entry.owner);
         let staked = Self::stake_of_staker(&env, &contract_id, &staker);
         if staked <= 0 {
             return Err(RegistryError::InsufficientStake);
@@ -4358,11 +4364,26 @@ impl LuminaRegistry {
         Ok(id)
     }
 
+    /// Read a proposal, including one written before `Proposal::executor`
+    /// existed (version 7 and earlier).
+    ///
+    /// Structs decode strictly: an entry that lacks a field traps instead of
+    /// defaulting it. The missing field is therefore filled in with `None`
+    /// before decoding. `save_proposal` writes the full shape back the next
+    /// time the proposal changes. Pinned by `tests/upgrade_from_v7.rs`.
     fn load_proposal(env: &Env, proposal_id: u32) -> Result<Proposal, RegistryError> {
-        env.storage()
+        let mut stored: Map<Symbol, Val> = env
+            .storage()
             .instance()
             .get(&DataKey::ProposalData(proposal_id))
-            .ok_or(RegistryError::ProposalNotFound)
+            .ok_or(RegistryError::ProposalNotFound)?;
+
+        let executor = Symbol::new(env, "executor");
+        if !stored.contains_key(executor.clone()) {
+            stored.set(executor, Val::VOID.into());
+        }
+
+        Proposal::try_from_val(env, stored.as_val()).map_err(|_| RegistryError::ProposalNotFound)
     }
 
     fn normalize_name(env: &Env, name: &String) -> String {
@@ -4897,6 +4918,37 @@ impl LuminaRegistry {
             .persistent()
             .get(&DataKey::Stakers(contract_id.clone()))
             .unwrap_or(Vec::new(env))
+    }
+
+    /// Credit stake deposited before stakers were tracked individually to the
+    /// registration's owner, so that it can be withdrawn.
+    ///
+    /// Up to version 7 only the owner could stake, and only `Stake` recorded
+    /// it. A positive `Stake` without any `Stakers` is therefore the owner's.
+    /// Until this first runs the stake keeps following the registration when
+    /// its ownership moves, as it did then. A no-op for any later stake.
+    fn credit_owner_only_stake(env: &Env, contract_id: &Address, owner: &Address) {
+        let staked = Self::stake_of(env, contract_id);
+        if staked <= 0 || !Self::stakers_of(env, contract_id).is_empty() {
+            return;
+        }
+
+        let mut stakers = Vec::new(env);
+        stakers.push_back(owner.clone());
+        env.storage()
+            .persistent()
+            .set(&DataKey::Stakers(contract_id.clone()), &stakers);
+        Self::set_stake_of_staker(env, contract_id, owner, staked);
+
+        // `StakedCount` is newer than this stake, so it was never counted.
+        let count: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::StakedCount)
+            .unwrap_or(0);
+        env.storage()
+            .instance()
+            .set(&DataKey::StakedCount, &(count + 1));
     }
 
     fn stake_of_staker(env: &Env, contract_id: &Address, staker: &Address) -> i128 {
