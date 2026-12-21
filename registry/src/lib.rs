@@ -2326,6 +2326,15 @@ impl LuminaRegistry {
     ) -> Result<(), RegistryError> {
         let _reentrancy_guard = ReentrancyGuard::enter(&env)?;
         owner.require_auth();
+        // Pause guard: reject writes when paused.
+        if env
+            .storage()
+            .instance()
+            .get(&DataKey::Paused)
+            .unwrap_or(false)
+        {
+            return Err(RegistryError::Paused);
+        }
 
         if entries.is_empty() {
             return Err(RegistryError::InvalidMetadata);
