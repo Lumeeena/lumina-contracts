@@ -196,12 +196,29 @@ pub const EXPIRY_LEDGERS: u32 = 20;
 /// | 21 | `StakeNotEmpty` | The registration still holds stake, so it cannot be deregistered. | Call `withdraw_stake` until `get_stake` returns zero, then retry `deregister`. |
 /// | 22 | `InvalidRateLimit` | The rate limit configuration is invalid (zero window with a non-zero limit, or a window larger than `max_ttl`). | Pass `window_ledgers` in `1..=max_ttl` when `limit > 0`, or set `limit = 0` to disable limiting. |
 /// | 23 | `NotAllowlisted` | The owner is not allowlisted while permissioned registration is enabled. | Have governance execute `propose_set_allowlisted(owner, true)`, or disable the allowlist with `propose_set_allowlist_enabled(false)`. |
-/// | 24 | `RegistrationRateLimited` | The per-owner registration rate limit has been exceeded for the current window. | Wait for the current window to elapse, or have governance raise the limit via `propose_configure_registration_rate_limit`. |
+/// | 24 | `RegistrationRateLimited` | The per-owner registration rate limit has been exceeded for the current window. | Wait for the current window to elapse, or have governance raise the limit via `propose_set_rate_limit`. |
 /// | 25 | `InsufficientFee` | The registration fee was not paid. | Ensure the owner holds at least `get_registration_fee()` of the stake token and approves the transfer before registering. |
 /// | 26 | `InvalidTags` | The tag count exceeds 10, or a tag is longer than 16 characters. | Pass at most 10 tags, each at most 16 characters long. |
 /// | 27 | `InvalidAttestation` | Attestation label is empty, too long, or maximum reached. | Pass a non-empty label of at most 64 bytes. |
 /// | 28 | `AttestationNotFound` | Caller has no attestation to revoke on this registration. | Only revoke attestations you created. |
 /// | 29 | `OverlappingAddress` | Token or treasury address overlaps with a registered contract. | Use distinct addresses for staking config. |
+/// | 30 | `AdminSetTooSmall` | The admin set would have fewer than `MIN_ADMINS` members. | Keep at least `MIN_ADMINS` (2) admins in the set; add an admin before removing one. |
+/// | 31 | `AlreadyAdmin` | The proposed address is already a member of the admin set. | Propose an address that is not returned by `get_admins`. |
+/// | 32 | `AdminNotFound` | The address proposed for removal is not in the admin set. | Propose an address that is returned by `get_admins`. |
+/// | 33 | `ThresholdAlreadySet` | The proposed threshold equals the current threshold. | Propose a value different from `get_threshold`. |
+/// | 34 | `AlreadyVerified` | The proposed verification status already matches the registration's current status. | Check `is_verified` before proposing a change. |
+/// | 35 | `StakingAlreadyConfigured` | Staking is already configured with the proposed token and treasury. | Propose a different token or treasury, or skip the proposal. |
+/// | 36 | `InvalidInput` | An argument failed a general validity check. | Re-check the arguments against the entrypoint's documentation. |
+/// | 37 | `SlashNotFound` | No slash record exists at the given `slash_index`. | Read `get_slashes` and pass an index below its length. |
+/// | 38 | `ResponseAlreadyExists` | The slash record already has a response. | Do not retry; a response cannot be replaced. |
+/// | 39 | `ContractBalanceInsufficient` | The registry's real token balance is smaller than the total it believes is staked, so the transfer cannot proceed safely. | Do not retry; have governance investigate the stake token (see `STAKE_TOKEN_RISKS.md`). |
+/// | 40 | `StakeOverflow` | The stake arithmetic would overflow `i128`. | Pass a smaller amount. |
+/// | 41 | `InvalidUri` | The metadata URI is too long or does not use an accepted scheme. | Pass an `http://`, `https://`, `ipfs://` or `ipns://` URI of at most 2048 bytes, or `None` to clear it. |
+/// | 42 | `InvalidBatchSize` | A proposal batch is empty or holds more than `MAX_BATCH_ACTIONS` actions. | Pass between 1 and `MAX_BATCH_ACTIONS` (10) actions. |
+/// | 43 | `NestedBatch` | An action inside a proposal batch is itself a batch. | Flatten the batch into one list of actions. |
+/// | 44 | `SelfRegistration` | A registration cannot point at the registry's own address. | Register a different contract. |
+/// | 45 | `Paused` | The registry is paused, and this entrypoint is blocked while it is. | Wait for governance to execute `propose_set_paused(false)`; renew, deactivate, stake withdrawal and governance stay open while paused. |
+/// | 46 | `InvalidAdminWeight` | The proposed admin weight is zero. | Pass a weight of at least 1, or remove the admin with `propose_remove_admin`. |
 /// | 47 | `ReentrantCall` | A reentrant call entered a guarded external-call entrypoint while another external call was already in progress. | Do not reenter the registry from an external token callback; wait for the outer call to complete. |
 /// | 48 | `NoPendingTransfer` | No ownership transfer is pending for this registration. | Propose one first with `propose_ownership_transfer`. |
 /// | 49 | `InvalidProposalDeposit` | The proposal deposit amount is negative. | Pass zero (to disable) or a positive amount. |
