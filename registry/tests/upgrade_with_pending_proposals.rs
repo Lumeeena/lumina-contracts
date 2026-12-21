@@ -3,7 +3,7 @@
 //! Covers the interaction between pending proposals and `execute_proposal`'s
 //! upgrade action.
 //!
-//! Proposals live in instance storage (`DataKey::ProposalData(u32)`) and
+//! Proposals live in persistent storage (`DataKey::ProposalData(u32)`) and
 //! survive a wasm swap. New code inherits proposals created under old rules,
 //! including — in principle — proposals whose `ProposalAction` variant the
 //! new version no longer recognises.
@@ -113,7 +113,7 @@ fn pending_proposal_storage_survives_upgrade() {
     //    perspective still returns the serialised proposal.
     let still_there: Option<Proposal> = env.as_contract(&client.address, || {
         env.storage()
-            .instance()
+            .persistent()
             .get(&DataKey::ProposalData(other_pid))
     });
     let restored = still_there.expect("proposal slot survived the upgrade");
@@ -141,10 +141,14 @@ fn multiple_pending_proposals_survive_upgrade() {
     client.execute_proposal(&admin, &up_pid);
 
     let a: Option<Proposal> = env.as_contract(&client.address, || {
-        env.storage().instance().get(&DataKey::ProposalData(pid_a))
+        env.storage()
+            .persistent()
+            .get(&DataKey::ProposalData(pid_a))
     });
     let b: Option<Proposal> = env.as_contract(&client.address, || {
-        env.storage().instance().get(&DataKey::ProposalData(pid_b))
+        env.storage()
+            .persistent()
+            .get(&DataKey::ProposalData(pid_b))
     });
     assert!(a.is_some(), "proposal A slot missing after upgrade");
     assert!(b.is_some(), "proposal B slot missing after upgrade");

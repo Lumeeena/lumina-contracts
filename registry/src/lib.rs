@@ -765,10 +765,10 @@ pub const ALLOWLISTED_TTL_EXTEND_TO: u32 = 3_110_400;
 /// | `Threshold` | instance | `u32`, approval weight needed to pass | instance |
 /// | `AdminWeight(Address)` | instance | `u32`, voting weight (absent means 1) | instance; removed with the admin |
 /// | `ProposalCount` | instance | `u32`, next proposal ID | instance |
-/// | `ProposalData(u32)` | instance | `Proposal` | instance; never removed |
+/// | `ProposalData(u32)` | persistent | `Proposal` | max on writes and reads; never removed. Versions up to 8 kept it in instance storage, and a legacy entry moves here on first read |
 /// | `Paused` | instance | `bool`, pause flag | instance |
 /// | `ProposalDeposit` | instance | `i128`, deposit per proposal | instance |
-/// | `ProposalDepositPaid(u32)` | instance | `ProposalDepositRecord` | instance; removed on refund or forfeit |
+/// | `ProposalDepositPaid(u32)` | persistent | `ProposalDepositRecord` | max on writes and reads; removed on refund or forfeit. A legacy instance entry moves here on first read |
 /// | `ContractCount` | instance | `u32`, live registrations | instance; lowered by `deregister` |
 /// | `ActiveCount` | instance | `u32`, active registrations | instance; lowered by the owner's `deactivate`, not by a governance `Deactivate` |
 /// | `TotalRegistered` | instance | `u32`, lifetime registrations | instance; never lowered |
@@ -1641,10 +1641,7 @@ impl LuminaRegistry {
         if proposal.executed {
             return Err(RegistryError::ProposalDepositNotForfeitable);
         }
-        let record: ProposalDepositRecord = env
-            .storage()
-            .instance()
-            .get(&DataKey::ProposalDepositPaid(proposal_id))
+        let record = Self::deposit_record_of(&env, proposal_id)
             .ok_or(RegistryError::ProposalDepositNotForfeitable)?;
         if env.ledger().sequence() < record.paid_at + PROPOSAL_EXPIRY_LEDGERS {
             return Err(RegistryError::ProposalDepositNotForfeitable);
@@ -1655,9 +1652,7 @@ impl LuminaRegistry {
             &treasury,
             &record.amount,
         );
-        env.storage()
-            .instance()
-            .remove(&DataKey::ProposalDepositPaid(proposal_id));
+        Self::remove_deposit_record(&env, proposal_id);
         env.events().publish(
             (Symbol::new(&env, "proposal_deposit_forfeited"),),
             (proposal_id, treasury, record.amount),
@@ -4379,8 +4374,9 @@ impl LuminaRegistry {
                 &env.current_contract_address(),
                 &deposit,
             );
-            env.storage().instance().set(
-                &DataKey::ProposalDepositPaid(id),
+            Self::set_deposit_record(
+                env,
+                id,
                 &ProposalDepositRecord {
                     amount: deposit,
                     paid_at: env.ledger().sequence(),
@@ -4411,16 +4407,74 @@ impl LuminaRegistry {
     /// before decoding. `save_proposal` writes the full shape back the next
     /// time the proposal changes. Pinned by `tests/upgrade_from_v7.rs`.
     fn load_proposal(env: &Env, proposal_id: u32) -> Result<Proposal, RegistryError> {
-        let mut stored: Map<Symbol, Val> = env
-            .storage()
-            .instance()
-            .get(&DataKey::ProposalData(proposal_id))
-            .ok_or(RegistryError::ProposalNotFound)?;
+        let key = DataKey::ProposalData(proposal_id);
+        let mut stored: Map<Symbol, Val> = match env.storage().persistent().get(&key) {
+            Some(stored) => {
+                Self::extend_persistent_ttl(env, &key);
+                stored
+            }
+            None => {
+                // Up to version 8 proposals lived in instance storage, and a
+                // wasm upgrade keeps instance data. Move the entry on first read.
+                let legacy: Map<Symbol, Val> = env
+                    .storage()
+                    .instance()
+                    .get(&key)
+                    .ok_or(RegistryError::ProposalNotFound)?;
+                env.storage().instance().remove(&key);
+                env.storage().persistent().set(&key, &legacy);
+                Self::extend_persistent_ttl(env, &key);
+                legacy
+            }
+        };
+
+        let executor = Symbol::new(env, "executor");
+        if !stored.contains_key(executor.clone()) {
+            stored.set(executor, Val::VOID.into());
+        }
+
+        Proposal::try_from_val(env, stored.as_val()).map_err(|_| RegistryError::ProposalNotFound)
+    }
 
     fn save_proposal(env: &Env, proposal: &Proposal) {
-        env.storage()
+        let key = DataKey::ProposalData(proposal.id);
+        env.storage().persistent().set(&key, proposal);
+        Self::extend_persistent_ttl(env, &key);
+        // A legacy instance copy must not shadow or outlive the new entry.
+        env.storage().instance().remove(&key);
+    }
+
+    /// Read the deposit held for a proposal, moving a legacy instance-storage
+    /// record to persistent storage on first read.
+    fn deposit_record_of(env: &Env, proposal_id: u32) -> Option<ProposalDepositRecord> {
+        let key = DataKey::ProposalDepositPaid(proposal_id);
+        if let Some(record) = env
+            .storage()
+            .persistent()
+            .get::<DataKey, ProposalDepositRecord>(&key)
+        {
+            Self::extend_persistent_ttl(env, &key);
+            return Some(record);
+        }
+        let legacy = env
+            .storage()
             .instance()
-            .set(&DataKey::ProposalData(proposal.id), proposal);
+            .get::<DataKey, ProposalDepositRecord>(&key)?;
+        env.storage().instance().remove(&key);
+        Self::set_deposit_record(env, proposal_id, &legacy);
+        Some(legacy)
+    }
+
+    fn set_deposit_record(env: &Env, proposal_id: u32, record: &ProposalDepositRecord) {
+        let key = DataKey::ProposalDepositPaid(proposal_id);
+        env.storage().persistent().set(&key, record);
+        Self::extend_persistent_ttl(env, &key);
+    }
+
+    fn remove_deposit_record(env: &Env, proposal_id: u32) {
+        let key = DataKey::ProposalDepositPaid(proposal_id);
+        env.storage().persistent().remove(&key);
+        env.storage().instance().remove(&key);
     }
 
     /// #245: refund the escrowed proposal deposit to `proposer` if one was
@@ -4428,11 +4482,7 @@ impl LuminaRegistry {
     /// this id, so callers that do not know whether a deposit was configured
     /// at propose time can call this unconditionally.
     fn refund_proposal_deposit(env: &Env, proposal_id: u32, proposer: &Address) {
-        let Some(record): Option<ProposalDepositRecord> = env
-            .storage()
-            .instance()
-            .get(&DataKey::ProposalDepositPaid(proposal_id))
-        else {
+        let Some(record) = Self::deposit_record_of(env, proposal_id) else {
             return;
         };
         // Staking must be configured for a deposit to have been taken; if the
@@ -4446,9 +4496,7 @@ impl LuminaRegistry {
                 &record.amount,
             );
         }
-        env.storage()
-            .instance()
-            .remove(&DataKey::ProposalDepositPaid(proposal_id));
+        Self::remove_deposit_record(&env, proposal_id);
         env.events().publish(
             (Symbol::new(env, "proposal_deposit_refunded"),),
             (proposal_id, proposer.clone(), record.amount),
