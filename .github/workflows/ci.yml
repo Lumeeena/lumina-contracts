@@ -14,8 +14,10 @@ jobs:
       contents: read
       pull-requests: read
     env:
-      # Only these authors may change CI config or the ignore file.
-      TRUSTED_AUTHORS: DeborahOlaboye
+      # Only these authors may change CI config or the ignore file: the
+      # maintainers, plus the repository owner, whose direct pushes also
+      # carry CI changes.
+      TRUSTED_AUTHORS: DeborahOlaboye EbukaMoses
     steps:
       - uses: actions/checkout@v4
       # This is a Rust workspace: it has no editor config, build output, web
@@ -123,7 +125,7 @@ jobs:
         with:
           targets: wasm32v1-none
       - name: Build wasm
-        run: cargo build --release --target wasm32v1-none -p lumina_registry
+        run: cargo build --release --target wasm32v1-none -p lumina-registry
       - name: Check wasm size budget
         run: |
           wasm=target/wasm32v1-none/release/lumina_registry.wasm
@@ -191,6 +193,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: rustsec/audit-check@v1.4.1
+      - uses: actions/checkout@v4
+      # Both v1.4.1 and v2 of rustsec/audit-check install cargo-audit by
+      # compiling it from source with cargo, and that install exits 101 on
+      # the runner. Install the prebuilt binary instead and invoke it
+      # directly, so neither the action's compile step nor the repo's
+      # pinned-toolchain cargo proxy sits on the failure path.
+      - name: Install cargo-audit (prebuilt)
+        uses: taiki-e/install-action@v2
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+          tool: cargo-audit
+      # The workspace lockfile and the excluded consumer example's own
+      # lockfile are audited separately, because the example resolves its
+      # dependencies outside the workspace. Shared ignore entries live in
+      # .cargo/audit.toml and apply to both runs.
+      - name: Audit the workspace lockfile
+        run: cargo-audit audit --file Cargo.lock
+      - name: Audit the consumer example lockfile
+        run: cargo-audit audit --file examples/registry-consumer/Cargo.lock

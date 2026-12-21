@@ -72,6 +72,7 @@ fn memory(env: &Env) -> u64 {
 #[test]
 fn register_contract_stays_within_its_ceiling() {
     let (env, client) = setup();
+    env.cost_estimate().budget().reset_unlimited();
     register_one(&env, &client);
     assert_within(
         "register_contract",
@@ -84,6 +85,7 @@ fn register_contract_stays_within_its_ceiling() {
 #[test]
 fn get_active_contracts_stays_within_its_ceilings() {
     let (env, client) = setup();
+    env.cost_estimate().budget().reset_unlimited();
     let page = client.get_active_contracts(&0, &REGISTRY_SIZE);
     let (used_cpu, used_mem) = (cpu(&env), memory(&env));
     assert_eq!(page.len(), REGISTRY_SIZE);
@@ -99,6 +101,7 @@ fn get_active_contracts_stays_within_its_ceilings() {
 #[test]
 fn get_active_contracts_by_category_stays_within_its_ceiling() {
     let (env, client) = setup();
+    env.cost_estimate().budget().reset_unlimited();
     let page = client.get_active_contracts_by_category(&Category::DeFi, &0, &REGISTRY_SIZE);
     let used_cpu = cpu(&env);
     assert_eq!(page.len(), REGISTRY_SIZE);

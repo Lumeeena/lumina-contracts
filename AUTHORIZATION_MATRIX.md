@@ -32,39 +32,14 @@ exported function list; this file pins what each of those functions requires.
   something that any party is free to advance (ledger extensions, pruning
   expired entries, executing a proposal that already passed).
 
-The pause flag (`Paused`) blocks the write entrypoints that add new registry
-surface or destroy state — registration (single and batch), category edits, and
-`deregister`. It does **not** block reads, `execute_proposal`, or the rest of
-the governance and maintenance surface (`propose_*`, `approve_proposal`,
-`prune_category`, `prune_all_contracts`,
-`forfeit_stale_proposal_deposit`), because a pause with no exit path would be
-permanent.
-
-Owner writes that only touch an existing registration in the safe direction
-are also exempt, for the same reason `withdraw_stake` is: a pause must not trap
-owners who are already inside the registry. `renew` stays open so a long pause
-cannot let an honest registration lapse, and `deactivate` stays open so an
-owner who wants out during an incident can leave immediately. `deregister` is
-the exception — it deletes state and rewrites three indexes, which could
-destroy evidence an investigation under a pause exists to protect.
-
-Pause behaviour per entrypoint (pinned by the tests in
-`registry/tests/pause_staking.rs`, `pause_owner_writes.rs`,
-`pause_deregister.rs`, and `pause_governance_maintenance.rs`):
-
-| Entrypoint | Blocked while paused? |
-| --- | --- |
-| `register_contract`, `register_contracts` | yes |
-| `set_categories` | yes |
-| `deregister` | yes — deletion could destroy incident evidence |
-| `stake` | yes |
-| `renew` | no — blocking it during a long pause would let honest registrations lapse |
-| `deactivate` | no — the safe direction; owners must not be trapped |
-| `withdraw_stake` | no — stakers must not be trapped |
-| reads | no — indexers must not go blind |
-| `propose_*`, `approve_proposal`, `execute_proposal` | no — otherwise a pause has no exit path |
-| `prune_category`, `prune_all_contracts`, `forfeit_stale_proposal_deposit` | no — permissionless cleanup keeps working during an incident |
-
+The pause flag (`Paused`) blocks every write entrypoint when set. It does
+**not** block reads, `execute_proposal`, `withdraw_stake` (stakers already
+inside must not be trapped), or `respond_to_slash` (a slashed owner's
+on-chain right of reply must stay open while governance has halted writes,
+otherwise governance could slash during a pause and leave the owner without
+an answer). Metadata writes (`update_metadata`) are blocked: name and
+description changes alter what consumers display, so they are treated like
+any other content write.
 
 ## Governance proposals
 
@@ -91,7 +66,7 @@ executes. Exceptions are called out in the "Notes" column.
 | `propose_withdraw_from_treasury` | admin | |
 | `propose_set_paused` | admin | Pause blocks writers that add surface or destroy state (`register_*`, `set_categories`, `deregister`, `stake`); everything needed to unpause keeps working. |
 | `propose_set_admin_weight` | admin | Weight of 0 rejected — remove the admin instead. |
-| `propose_set_proposal_deposit` | admin | Sets the deposit amount required to submit a proposal; requires admin threshold. |
+| `propose_set_proposal_deposit` | admin | Negative deposit rejected; zero disables. A non-zero deposit requires staking to be configured. |
 
 ## Admin direct
 
@@ -104,6 +79,7 @@ executes. Exceptions are called out in the "Notes" column.
 | Entrypoint | Caller | Notes |
 | --- | --- | --- |
 | `execute_proposal` | anyone | Caller only has to `require_auth` so their fees are charged. The proposal must already have reached threshold and cleared timelock. |
+| `forfeit_stale_proposal_deposit` | anyone | Moves an abandoned proposal deposit to the treasury once `PROPOSAL_EXPIRY_LEDGERS` have passed since it was paid. Refused before expiry, for an executed proposal (its deposit is refunded), or when no deposit sits against the proposal. |
 | `prune_category` | anyone | Compacts an expired slot out of a category index. |
 | `prune_all_contracts` | anyone | Same, for the global list. |
 | `forfeit_stale_proposal_deposit` | anyone | Claims/forfeits the deposit on an expired, unexecuted proposal after expiry. |
@@ -125,9 +101,9 @@ out below.
 | `set_categories` | owner | |
 | `set_tags` | owner | |
 | `set_superseded_by` | owner | Flags an entry as superseded by another; the referenced entry must exist. |
-| `update_metadata` | owner | |
+| `update_metadata` | owner | Refused with `Paused` while the pause flag is set. |
 | `update_metadata_uri` | owner | |
-| `respond_to_slash` | owner | One response per slash record. See `SLASH_PROJECT_RESPONSE.md`. |
+| `respond_to_slash` | owner | One response per slash record. See `SLASH_PROJECT_RESPONSE.md`. Deliberately exempt from the pause flag — the right of reply stays open while paused. |
 | `propose_ownership_transfer` | owner | Changes nothing until the offer is accepted. |
 | `cancel_ownership_transfer` | owner | |
 | `accept_ownership` | the pending owner | |
@@ -138,7 +114,7 @@ out below.
 | Entrypoint | Caller | Notes |
 | --- | --- | --- |
 | `stake` | the staker | The staker does not have to be the registration's owner. Rejected if amount ≤ 0. |
-| `withdraw_stake` | the staker | Registration must be deactivated and the post-slash lock must have elapsed. Partial withdrawals are not supported. |
+| `withdraw_stake` | the staker | Registration must be deactivated and the post-slash lock must have elapsed. Partial withdrawals are not supported. Not blocked by the pause flag — stakers already inside must not be trapped. |
 
 ## Attester
 

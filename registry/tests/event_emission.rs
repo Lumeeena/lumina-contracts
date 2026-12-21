@@ -311,12 +311,100 @@ fn admin_added_event_is_emitted() {
     assert_event_emitted(&env, &client.address, "admin_added");
 }
 
+// ─── attestation_added ──────────────────────────────────────────────────────
+
+#[test]
+fn attestation_added_event_payload() {
+    let (env, client, _admin) = setup();
+    let (_owner, target) = register_sample(&env, &client);
+    let attester = Address::generate(&env);
+    let label = soroban_sdk::String::from_str(&env, "audited");
+
+    client.attest(&attester, &target, &label);
+
+    let sym = Symbol::new(&env, "attestation_added");
+    let found = env.events().all().iter().any(|(emitter, topics, data)| {
+        emitter == client.address
+            && topics.len() == 1
+            && topics
+                .get(0)
+                .and_then(|topic| Symbol::try_from_val(&env, &topic).ok())
+                == Some(sym.clone())
+            && <(Address, Address, soroban_sdk::String)>::try_from_val(&env, &data)
+                .map(|(event_contract, event_attester, event_label)| {
+                    event_contract == target && event_attester == attester && event_label == label
+                })
+                .unwrap_or(false)
+    });
+    assert!(
+        found,
+        "expected attestation_added topic and payload (contract, attester, label)"
+    );
+}
+
 // ─── admin_removed ──────────────────────────────────────────────────────────
 
-// Note: admin_removed requires adding an admin first, then removing them.
-// This involves two proposal executions with ledger advances, which can
-// cause storage archival. The event is tested indirectly through the
-// governance tests in the main test suite.
+#[test]
+fn admin_removed_event_payload() {
+    let (env, client, admin) = setup();
+    let new_admin = Address::generate(&env);
+
+    let add_pid = client.propose_add_admin(&admin, &new_admin);
+    client.approve_proposal(&admin, &add_pid);
+    advance_ledger(&env, lumina_registry::TIMELOCK_LEDGERS);
+    client.execute_proposal(&admin, &add_pid);
+
+    let remove_pid = client.propose_remove_admin(&admin, &new_admin);
+    client.approve_proposal(&admin, &remove_pid);
+    advance_ledger(&env, lumina_registry::TIMELOCK_LEDGERS);
+    client.execute_proposal(&admin, &remove_pid);
+
+    let sym = Symbol::new(&env, "admin_removed");
+    let found = env.events().all().iter().any(|(emitter, topics, data)| {
+        emitter == client.address
+            && topics.len() == 1
+            && topics
+                .get(0)
+                .and_then(|topic| Symbol::try_from_val(&env, &topic).ok())
+                == Some(sym.clone())
+            && <(Address,)>::try_from_val(&env, &data)
+                .map(|(removed_admin,)| removed_admin == new_admin)
+                .unwrap_or(false)
+    });
+    assert!(
+        found,
+        "expected admin_removed topic and payload (admin_to_remove,)"
+    );
+}
+
+// ─── admin_weight_set ───────────────────────────────────────────────────────
+
+#[test]
+fn admin_weight_set_event_payload() {
+    let (env, client, admin) = setup();
+    let new_weight = 3;
+    let pid = client.propose_set_admin_weight(&admin, &admin, &new_weight);
+    client.approve_proposal(&admin, &pid);
+    advance_ledger(&env, lumina_registry::TIMELOCK_LEDGERS);
+    client.execute_proposal(&admin, &pid);
+
+    let sym = Symbol::new(&env, "admin_weight_set");
+    let found = env.events().all().iter().any(|(emitter, topics, data)| {
+        emitter == client.address
+            && topics.len() == 1
+            && topics
+                .get(0)
+                .and_then(|topic| Symbol::try_from_val(&env, &topic).ok())
+                == Some(sym.clone())
+            && <(Address, u32)>::try_from_val(&env, &data)
+                .map(|(weighted_admin, weight)| weighted_admin == admin && weight == new_weight)
+                .unwrap_or(false)
+    });
+    assert!(
+        found,
+        "expected admin_weight_set topic and payload (admin, weight)"
+    );
+}
 
 // ─── threshold_changed ──────────────────────────────────────────────────────
 
