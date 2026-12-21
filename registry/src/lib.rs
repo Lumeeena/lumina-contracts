@@ -41,8 +41,11 @@
 //! 3. After `TIMELOCK_LEDGERS` ledgers have elapsed since the proposal became
 //!    ready, anyone may call `execute_proposal`; a `proposal_executed` event
 //!    is emitted.
-//! 4. Proposals that are never executed do not expire automatically; they can
-//!    be superseded by a new proposal for the same action or simply ignored.
+//! 4. A proposal never expires: once ready and past the timelock it stays
+//!    executable, and there is no entrypoint to cancel it. If governance has
+//!    configured a proposal deposit, anyone can forfeit the deposit of an
+//!    unexecuted proposal to the treasury with `forfeit_stale_proposal_deposit`
+//!    once `PROPOSAL_EXPIRY_LEDGERS` have passed.
 //!
 //! ## Resource cost benchmarks
 //!
@@ -1542,10 +1545,9 @@ impl LuminaRegistry {
 
     /// Govern a fixed-window per-owner registration limit. Zero disables it.
     ///
-    /// Named `propose_set_rate_limit` rather than the longer
-    /// `propose_configure_registration_rate_limit`: Soroban caps exported
-    /// contract function names at 32 characters, and the descriptive spelling
-    /// overflows that (41 chars), which the SDK rejects at compile time.
+    /// The name is short on purpose: Soroban caps exported contract function
+    /// names at 32 characters, and the descriptive spelling would be 41, which
+    /// the SDK rejects at compile time.
     pub fn propose_set_rate_limit(
         env: Env,
         proposer: Address,
@@ -3518,14 +3520,6 @@ impl LuminaRegistry {
         result
     }
 
-    /// Cursor-based listing of active registrations, for callers walking the
-    /// whole registry.
-    ///
-    /// `cursor` is the `contract_id` of the last entry the previous call
-    /// returned (`None` to start at the beginning), and `limit` bounds this
-    /// page. The position is anchored to a registration rather than to a
-    /// numeric index, so a registration inserted while the caller is walking is
-    /// appended after the cursor and neither duplicates nor skips an entry
     /// Cursor-based listing of active registrations, for callers walking the
     /// whole registry.
     ///
