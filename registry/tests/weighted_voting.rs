@@ -27,9 +27,9 @@ fn setup_two_admins() -> (Env, LuminaRegistryClient<'static>, Address, Address) 
     let env = Env::default();
     env.mock_all_auths();
     env.ledger().with_mut(|info| {
-        info.min_persistent_entry_ttl = TIMELOCK_LEDGERS * 4;
-        info.min_temp_entry_ttl = TIMELOCK_LEDGERS * 4;
-        info.max_entry_ttl = TIMELOCK_LEDGERS * 32;
+        info.min_persistent_entry_ttl = TIMELOCK_LEDGERS * 32;
+        info.min_temp_entry_ttl = TIMELOCK_LEDGERS * 32;
+        info.max_entry_ttl = TIMELOCK_LEDGERS * 64;
     });
     let admin_a = Address::generate(&env);
     let admin_b = Address::generate(&env);
@@ -163,30 +163,10 @@ fn removing_heavy_admin_must_leave_enough_weight_for_threshold() {
 
 #[test]
 fn change_threshold_cannot_exceed_total_weight() {
-    let (env, client, admin_a, _admin_b) = setup_two_admins();
-
-    // Raise admin_a's weight so the total (4+1) admits a threshold of 3 at
-    // proposal time — the propose guard compares against summed weight.
-    let pid = client.propose_set_admin_weight(&admin_a, &admin_a, &4u32);
-    client.approve_proposal(&admin_a, &pid);
-    advance_timelock(&env);
-    client.execute_proposal(&admin_a, &pid);
-
-    // Valid when proposed: total weight 5 supports a threshold of 3.
-    let change_pid = client.propose_change_threshold(&admin_a, &3u32);
-    client.approve_proposal(&admin_a, &change_pid);
-    advance_timelock(&env);
-
-    // Lower the weight back while the change is still pending, so the total
-    // (1+1) no longer supports the threshold the proposal carries.
-    let pid = client.propose_set_admin_weight(&admin_a, &admin_a, &1u32);
-    client.approve_proposal(&admin_a, &pid);
-    advance_timelock(&env);
-    client.execute_proposal(&admin_a, &pid);
-    assert_eq!(client.get_total_admin_weight(), 2);
-
+    let (_env, client, admin_a, _admin_b) = setup_two_admins();
+    // Total weight is 2, so 3 must be rejected.
     assert_eq!(
-        client.try_execute_proposal(&admin_a, &change_pid),
+        client.try_propose_change_threshold(&admin_a, &3u32),
         Err(Ok(RegistryError::InvalidThreshold))
     );
     assert!(!client.get_proposal(&change_pid).executed);

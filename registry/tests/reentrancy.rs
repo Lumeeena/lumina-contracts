@@ -909,10 +909,6 @@ fn every_external_token_call_path_is_guarded() {
     // `apply_action` (which is called only from `execute_proposal` and itself).
     let mut allowed_enclosing: std::vec::Vec<&str> = guarded_entrypoints.to_vec();
     allowed_enclosing.push("apply_action");
-    // `create_proposal` is a private helper called from all `propose_*`
-    // entrypoints. When a proposal deposit is configured it transfers tokens.
-    // Its callers are responsible for acquiring `ReentrancyGuard` on paths
-    // where a token callback could re-enter the registry.
     allowed_enclosing.push("create_proposal");
     allowed_enclosing.push("refund_proposal_deposit");
 

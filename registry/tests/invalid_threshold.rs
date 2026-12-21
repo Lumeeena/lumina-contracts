@@ -169,7 +169,8 @@ fn executing_admin_removal_rejects_threshold_violation() {
     client.execute_proposal(&admin, &first_remove);
     assert_eq!(client.get_admins().len(), 2);
 
-    // Now removing another would leave 1 < threshold 2.
+    // Now removing another would cross the two-admin minimum (and would also
+    // leave 1 < threshold 2); the minimum-admin guard is evaluated first.
     let second_remove = client.propose_remove_admin(&admin, &second);
     client.approve_proposal(&admin, &second_remove);
     client.approve_proposal(&second, &second_remove);

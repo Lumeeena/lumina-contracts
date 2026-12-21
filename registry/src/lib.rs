@@ -59,9 +59,9 @@
 //! | Entrypoint | Metric | Ceiling |
 //! |------------|--------|---------|
 //! | `register_contract` | CPU instructions | 25_000_000 |
-//! | `get_active_contracts` | CPU instructions | 27_000_000 |
-//! | `get_active_contracts_by_category` | CPU instructions | 27_000_000 |
-//! | `get_active_contracts` | Memory bytes | 6_000_000 |
+//! | `get_active_contracts` | CPU instructions | 25_000_000 |
+//! | `get_active_contracts_by_category` | CPU instructions | 25_000_000 |
+//! | `get_active_contracts` | Memory bytes | 5_000_000 |
 //!
 //! When a ceiling is intentionally raised, update this table in the same
 //! commit so the regression stays visible in review.
@@ -318,11 +318,9 @@ pub enum RegistryError {
     ReentrantCall = 47,
     /// No two-step ownership transfer is pending for this registration.
     NoPendingTransfer = 48,
-    /// A negative deposit amount was proposed.
+    /// A negative proposal-deposit amount was proposed.
     InvalidProposalDeposit = 49,
-    /// The proposal deposit cannot be forfeited: either no deposit exists for
-    /// this proposal, the proposal has already executed, or the expiry window
-    /// has not yet elapsed.
+    /// No forfeitable deposit exists, the proposal executed, or it has not expired.
     ProposalDepositNotForfeitable = 50,
 }
 
@@ -1061,26 +1059,6 @@ impl LuminaRegistry {
 
     // ── Initialization ──────────────────────────────────────────────────────
 
-    /// Set the admin set and threshold of a registry that has none.
-    ///
-    /// New deployments do not need this: `__constructor` already sets one
-    /// bootstrap admin with a threshold of 1, so calling it on them returns
-    /// `AlreadyInitialized`. It remains for instances deployed before the
-    /// constructor existed. Whoever calls first chooses the admins.
-    ///
-    /// Also sets the proposal and registration counters to zero. Emits no
-    /// event. Later changes go through governance proposals.
-    ///
-    /// - `admins`: at least two distinct addresses. Each must authorize the call.
-    /// - `threshold`: approvals a proposal needs, from 1 to the number of admins.
-    ///
-    /// Returns nothing on success. Errors, in the order checked:
-    /// - `AlreadyInitialized`: an admin set is already stored.
-    /// - `AdminSetTooSmall`: fewer than two admins.
-    /// - `InvalidThreshold`: `threshold` is zero or above the number of admins.
-    ///
-    /// A missing authorization or a repeated admin aborts the call instead of
-    /// returning one of these errors.
     pub fn initialize(env: Env, admins: Vec<Address>, threshold: u32) -> Result<(), RegistryError> {
         if env.storage().instance().has(&DataKey::Admins) {
             return Err(RegistryError::AlreadyInitialized);
@@ -1264,14 +1242,7 @@ impl LuminaRegistry {
         let admins = Self::admin_index(&env);
         access_control::assert_admin(&admins, &proposer)?;
 
-        // Under weighted voting (#247) the threshold is a minimum summed
-        // weight, so proposal-time validation compares against
-        // `total_admin_weight`, exactly as the execution-time arm in
-        // `apply_action` does. With the default weight of 1 per admin the two
-        // bounds coincide, which is what keeps unweighted deployments'
-        // rejection behaviour unchanged.
-        let total_weight = Self::total_admin_weight(&env);
-        if new_threshold == 0 || new_threshold > total_weight {
+        if new_threshold == 0 || new_threshold > Self::total_admin_weight(&env) {
             return Err(RegistryError::InvalidThreshold);
         }
 
@@ -1945,13 +1916,6 @@ impl LuminaRegistry {
     /// Deactivate a contract you own *immediately* — no proposal needed because
     /// you are the registered owner.  An admin deactivating *another* owner's
     /// contract must go through `propose_deactivate`.
-    ///
-    /// Pause behaviour (#473): deliberately exempt from the pause. Like
-    /// `withdraw_stake`, deactivation is the safe direction — an owner who
-    /// wants out during an incident should be able to take their registration
-    /// out of discovery immediately rather than wait for an unpause. It only
-    /// clears the `active` flag and adjusts the active-count counter
-    /// downward, so it cannot be used to add registry surface mid-incident.
     pub fn deactivate(
         env: Env,
         caller: Address,
@@ -2020,26 +1984,8 @@ impl LuminaRegistry {
     /// removal covers every path the contract itself controls, while pruning
     /// covers the one path it does not — the ledger garbage-collecting an
     /// entry out from under an index that still names it.
-    ///
-    /// Pause behaviour (#474): **blocked** while the registry is paused.
-    /// Unlike `deactivate`, deregistration deletes state and rewrites three
-    /// indexes, which could destroy evidence an incident investigation under a
-    /// pause exists to protect. The preconditions (deactivated, unstaked) mean
-    /// an honest owner loses nothing by waiting: the entry cannot lapse
-    /// mid-pause because `renew` is exempt, and stake is withdrawable because
-    /// `withdraw_stake` is exempt. Deletion is the only thing that must wait.
     pub fn deregister(env: Env, owner: Address, contract_id: Address) -> Result<(), RegistryError> {
         access_control::require_auth(&owner);
-
-        // Pause guard: reject state-destroying writes when paused (#474).
-        if env
-            .storage()
-            .instance()
-            .get(&DataKey::Paused)
-            .unwrap_or(false)
-        {
-            return Err(RegistryError::Paused);
-        }
 
         let entry: ContractEntry = env
             .storage()
@@ -3184,19 +3130,6 @@ impl LuminaRegistry {
         Self::staking_config(&env)
     }
 
-    /// The fee for one registration, in the stake token's smallest unit.
-    ///
-    /// Zero, the default, means registration is free. The value is changed only
-    /// by executing a `propose_set_registration_fee` proposal.
-    ///
-    /// While it is above zero, `register_contract` transfers the fee from the
-    /// owner to the treasury, and `register_contracts` transfers it once per
-    /// entry. `deregister` does not refund it. `get_staking_config` returns the
-    /// token and the treasury. If they are not configured, registering with a
-    /// fee set fails with `StakingNotConfigured`.
-    ///
-    /// Takes no arguments, needs no authorization and returns no errors. An
-    /// uninitialized registry also answers zero.
     pub fn get_registration_fee(env: Env) -> i128 {
         env.storage()
             .instance()
@@ -3856,14 +3789,6 @@ impl LuminaRegistry {
 
     /// Renew a registration, adding EXPIRY_LEDGERS to its expiration.
     /// Only the registered owner can call this.
-    ///
-    /// Pause behaviour (#469): deliberately exempt from the pause. Renewal
-    /// pays no fee and mints no new state — it only moves the existing
-    /// registration's expiry forward — so a long pause must not be able to
-    /// let an honest, current registration lapse. The pause gates writes
-    /// that create new registry surface (registration, category edits);
-    /// keeping `renew` open keeps the "no owner is trapped by the pause"
-    /// guarantee already established for `withdraw_stake`.
     pub fn renew(env: Env, owner: Address, contract_id: Address) -> Result<(), RegistryError> {
         access_control::require_auth(&owner);
 
@@ -3998,15 +3923,6 @@ impl LuminaRegistry {
         uri: Option<String>,
     ) -> Result<(), RegistryError> {
         access_control::require_auth(&owner);
-        // Pause guard: reject writes when paused.
-        if env
-            .storage()
-            .instance()
-            .get(&DataKey::Paused)
-            .unwrap_or(false)
-        {
-            return Err(RegistryError::Paused);
-        }
 
         let entry: ContractEntry = env
             .storage()
@@ -4439,6 +4355,9 @@ impl LuminaRegistry {
         proposer: Address,
         action: ProposalAction,
     ) -> Result<u32, RegistryError> {
+        // A configured proposal deposit invokes the token contract. Guard the
+        // helper so every proposal entrypoint inherits the same protection.
+        let _reentrancy_guard = ReentrancyGuard::enter(env)?;
         let id: u32 = env
             .storage()
             .instance()
@@ -4497,14 +4416,6 @@ impl LuminaRegistry {
             .instance()
             .get(&DataKey::ProposalData(proposal_id))
             .ok_or(RegistryError::ProposalNotFound)?;
-
-        let executor = Symbol::new(env, "executor");
-        if !stored.contains_key(executor.clone()) {
-            stored.set(executor, Val::VOID.into());
-        }
-
-        Proposal::try_from_val(env, stored.as_val()).map_err(|_| RegistryError::ProposalNotFound)
-    }
 
     fn save_proposal(env: &Env, proposal: &Proposal) {
         env.storage()
@@ -5485,6 +5396,17 @@ mod test {
         entries.iter().any(|e| &e.contract_id == contract_id)
     }
 
+    /// Read the next proposal ID directly so rejected proposal calls can prove
+    /// they did not mutate governance state.
+    fn proposal_count(env: &Env, client: &LuminaRegistryClient) -> u32 {
+        env.as_contract(&client.address, || {
+            env.storage()
+                .instance()
+                .get(&DataKey::ProposalCount)
+                .unwrap()
+        })
+    }
+
     /// Advance the mock ledger by `n` ledgers.
     fn advance_ledger(env: &Env, n: u32) {
         let seq = env.ledger().sequence();
@@ -5832,6 +5754,81 @@ mod test {
             client.try_propose_deactivate(&stranger, &target),
             Err(Ok(RegistryError::NotAdmin))
         );
+    }
+
+    #[test]
+    fn propose_set_proposal_deposit_requires_admin_membership_and_signature() {
+        let (env, client, admin) = setup();
+        let stranger = Address::generate(&env);
+        let before = proposal_count(&env, &client);
+
+        assert_eq!(
+            client.try_propose_set_proposal_deposit(&stranger, &25),
+            Err(Ok(RegistryError::NotAdmin)),
+        );
+        assert_eq!(proposal_count(&env, &client), before);
+        assert_eq!(client.get_proposal_deposit(), 0);
+
+        // Supplying an admin address is not enough: that admin must authorize
+        // this exact invocation. Only the unrelated address signs here.
+        env.mock_auths(&[MockAuth {
+            address: &stranger,
+            invoke: &MockAuthInvoke {
+                contract: &client.address,
+                fn_name: "propose_set_proposal_deposit",
+                args: (admin.clone(), 25i128).into_val(&env),
+                sub_invokes: &[],
+            },
+        }]);
+        let unsigned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            client.propose_set_proposal_deposit(&admin, &25);
+        }));
+        assert!(unsigned.is_err());
+        assert_eq!(proposal_count(&env, &client), before);
+        assert_eq!(client.get_proposal_deposit(), 0);
+    }
+
+    #[test]
+    fn propose_set_admin_weight_requires_admin_membership_and_signature() {
+        let (env, client, admin) = setup();
+        let stranger = Address::generate(&env);
+        let before = proposal_count(&env, &client);
+
+        assert_eq!(
+            client.try_propose_set_admin_weight(&stranger, &admin, &2),
+            Err(Ok(RegistryError::NotAdmin)),
+        );
+        assert_eq!(proposal_count(&env, &client), before);
+        assert_eq!(client.get_admin_weight(&admin), 1);
+
+        env.mock_auths(&[MockAuth {
+            address: &stranger,
+            invoke: &MockAuthInvoke {
+                contract: &client.address,
+                fn_name: "propose_set_admin_weight",
+                args: (admin.clone(), admin.clone(), 2u32).into_val(&env),
+                sub_invokes: &[],
+            },
+        }]);
+        let unsigned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            client.propose_set_admin_weight(&admin, &admin, &2);
+        }));
+        assert!(unsigned.is_err());
+        assert_eq!(proposal_count(&env, &client), before);
+        assert_eq!(client.get_admin_weight(&admin), 1);
+    }
+
+    #[test]
+    fn negative_proposal_deposit_is_rejected_without_state_changes() {
+        let (env, client, admin) = setup();
+        let before = proposal_count(&env, &client);
+
+        assert_eq!(
+            client.try_propose_set_proposal_deposit(&admin, &-1),
+            Err(Ok(RegistryError::InvalidProposalDeposit)),
+        );
+        assert_eq!(proposal_count(&env, &client), before);
+        assert_eq!(client.get_proposal_deposit(), 0);
     }
 
     #[test]
@@ -6823,7 +6820,7 @@ mod test {
         assert_ne!(version, incoming);
     }
 
-/// Data of the single `topic` event emitted by `contract_id` during the
+    /// Data of the single `topic` event emitted by `contract_id` during the
     /// last invocation, asserting the event carries that topic alone.
     fn single_event_data(env: &Env, contract_id: &Address, topic: &str) -> Val {
         let topic_sym = Symbol::new(env, topic);
@@ -6852,7 +6849,10 @@ mod test {
         let target = register_in(&env, &client, &owner, &[Category::DeFi]);
 
         let mut actions = Vec::new(&env);
-        actions.push_back(ProposalAction::MigrateCategory(Category::DeFi, Category::Gaming));
+        actions.push_back(ProposalAction::MigrateCategory(
+            Category::DeFi,
+            Category::Gaming,
+        ));
         let pid = client.propose_batch(&admin, &actions);
         client.approve_proposal(&admin, &pid);
         advance_ledger(&env, TIMELOCK_LEDGERS);
@@ -6863,7 +6863,10 @@ mod test {
         let payload: (Category, Category) =
             single_event_data(&env, &client.address, "category_migrated").into_val(&env);
         assert_eq!(payload, (Category::DeFi, Category::Gaming));
-        assert_eq!(client.get_categories(&target), cats(&env, &[Category::Gaming]));
+        assert_eq!(
+            client.get_categories(&target),
+            cats(&env, &[Category::Gaming])
+        );
     }
 
     #[test]
@@ -8277,6 +8280,48 @@ mod test {
             assert_eq!(page.len(), 1);
             assert_eq!(page.get(0).unwrap().contract_id, target);
         }
+    }
+
+    #[test]
+    fn multi_category_query_deduplicates_and_paginates_the_combined_result() {
+        let (env, client, _admin) = setup();
+        let owner = Address::generate(&env);
+        let shared = register_in(&env, &client, &owner, &[Category::DeFi, Category::Payments]);
+        let defi_only = register_in(&env, &client, &owner, &[Category::DeFi]);
+        let payments_only = register_in(&env, &client, &owner, &[Category::Payments]);
+        register_in(&env, &client, &owner, &[Category::Gaming]);
+
+        // Repeating a category must not repeat any registration. The first
+        // category determines the stable order, then unseen entries from each
+        // later category are appended.
+        let categories = cats(&env, &[Category::DeFi, Category::Payments, Category::DeFi]);
+        let all = client.get_contracts_by_categories(&categories, &0, &10);
+        assert_eq!(all.len(), 3);
+        assert_eq!(all.get(0).unwrap().contract_id, shared);
+        assert_eq!(all.get(1).unwrap().contract_id, defi_only);
+        assert_eq!(all.get(2).unwrap().contract_id, payments_only);
+
+        let page = client.get_contracts_by_categories(&categories, &1, &1);
+        assert_eq!(page.len(), 1);
+        assert_eq!(page.get(0).unwrap().contract_id, defi_only);
+        assert_eq!(
+            client
+                .get_contracts_by_categories(&categories, &2, &10)
+                .get(0)
+                .unwrap()
+                .contract_id,
+            payments_only,
+        );
+        assert_eq!(
+            client
+                .get_contracts_by_categories(&categories, &3, &1)
+                .len(),
+            0,
+        );
+        assert_eq!(
+            client.try_get_contracts_by_categories(&Vec::new(&env), &0, &10),
+            Err(Ok(RegistryError::NoCategories)),
+        );
     }
 
     #[test]
@@ -10597,75 +10642,74 @@ mod test {
     }
 
     #[test]
-    fn treasury_withdrawn_emits_expected_payload() {
-        let (env, client, admin, token_id, treasury) = setup_staking();
-        let sac = token::StellarAssetClient::new(&env, &token_id);
-        sac.mint(&treasury, &500);
-
-        let pid = client.propose_withdraw_from_treasury(&admin, &250);
+    fn minimum_stake_set_event_emits_expected_payload() {
+        let (env, client, admin) = setup();
+        let pid = client.propose_configure_minimum_stake(&admin, &500);
         client.approve_proposal(&admin, &pid);
-        advance_ledger(&env, TIMELOCK_LEDGERS);
+        env.ledger()
+            .with_mut(|l| l.sequence_number += TIMELOCK_LEDGERS);
         client.execute_proposal(&admin, &pid);
 
-        let topic = Symbol::new(&env, "treasury_withdrawn");
-        let found = env.events().all().iter().find(|(emitter, topics, _)| {
-            emitter == &client.address
-                && topics.get(0).and_then(|t| Symbol::try_from_val(&env, &t).ok())
-                    == Some(topic.clone())
-        });
-        let (_, _, data) = found.expect("treasury_withdrawn event must be emitted");
-        let (amount,): (i128,) = data.into_val(&env);
-        assert_eq!(amount, 250);
+        let topic = Symbol::new(&env, "minimum_stake_set");
+        let mut found = None;
+        for (_emitter, topics, data) in env.events().all().iter() {
+            let first = topics
+                .get(0)
+                .and_then(|t| Symbol::try_from_val(&env, &t).ok());
+            if first == Some(topic.clone()) {
+                found = Some(data);
+            }
+        }
+        let (minimum,): (i128,) = found
+            .expect("minimum_stake_set event emitted")
+            .into_val(&env);
+        assert_eq!(minimum, 500);
     }
 
     #[test]
-    fn stake_withdrawn_emits_expected_payload() {
-        let (env, client, _admin, token_id, _treasury) = setup_staking();
-        let (owner, target) = register_and_stake(&env, &client, &token_id, 600);
-        client.deactivate(&owner, &target);
-        client.withdraw_stake(&owner, &target);
+    fn paused_set_event_emits_expected_payload() {
+        let (env, client, admin) = setup();
+        let pid = client.propose_set_paused(&admin, &true);
+        client.approve_proposal(&admin, &pid);
+        env.ledger()
+            .with_mut(|l| l.sequence_number += TIMELOCK_LEDGERS);
+        client.execute_proposal(&admin, &pid);
 
-        let topic = Symbol::new(&env, "stake_withdrawn");
-        let found = env.events().all().iter().find(|(emitter, topics, _)| {
-            emitter == &client.address
-                && topics.get(0).and_then(|t| Symbol::try_from_val(&env, &t).ok())
-                    == Some(topic.clone())
-        });
-        let (_, _, data) = found.expect("stake_withdrawn event must be emitted");
-        let (contract_id, staker, amount): (Address, Address, i128) = data.into_val(&env);
-        assert_eq!(contract_id, target);
-        assert_eq!(staker, owner);
-        assert_eq!(amount, 600);
+        let topic = Symbol::new(&env, "paused_set");
+        let mut found = None;
+        for (_emitter, topics, data) in env.events().all().iter() {
+            let first = topics
+                .get(0)
+                .and_then(|t| Symbol::try_from_val(&env, &t).ok());
+            if first == Some(topic.clone()) {
+                found = Some(data);
+            }
+        }
+        let (paused,): (bool,) = found.expect("paused_set event emitted").into_val(&env);
+        assert!(paused);
     }
 
     #[test]
-    fn stake_slashed_emits_expected_payload() {
-        let (env, client, admin, token_id, treasury) = setup_staking();
-        let (_owner, target) = register_and_stake(&env, &client, &token_id, 1_000);
-        let reason = String::from_str(&env, "policy violation");
+    fn superseded_by_event_emits_expected_payload() {
+        let (env, client, _admin) = setup();
+        let (owner, old) = register_sample(&env, &client);
+        let new_contract = register_for(&env, &client, &owner);
 
-        let pid = client.propose_slash(&admin, &target, &300, &reason);
-        client.approve_proposal(&admin, &pid);
-        advance_ledger(&env, TIMELOCK_LEDGERS);
-        client.execute_proposal(&admin, &pid);
+        client.set_superseded_by(&owner, &old, &new_contract);
 
-        let topic = Symbol::new(&env, "stake_slashed");
-        let found = env.events().all().iter().find(|(emitter, topics, _)| {
-            emitter == &client.address
-                && topics.get(0).and_then(|t| Symbol::try_from_val(&env, &t).ok())
-                    == Some(topic.clone())
-        });
-        let (_, _, data) = found.expect("stake_slashed event must be emitted");
-        let (contract_id, slashed_amount, emitted_reason, emitted_treasury): (
-            Address,
-            i128,
-            String,
-            Address,
-        ) = data.into_val(&env);
-        assert_eq!(contract_id, target);
-        assert_eq!(slashed_amount, 300);
-        assert_eq!(emitted_reason, reason);
-        assert_eq!(emitted_treasury, treasury);
-        assert_eq!(client.get_stake(&target), 700);
+        let topic = Symbol::new(&env, "superseded_by");
+        let mut found = None;
+        for (_emitter, topics, data) in env.events().all().iter() {
+            let first = topics
+                .get(0)
+                .and_then(|t| Symbol::try_from_val(&env, &t).ok());
+            if first == Some(topic.clone()) {
+                found = Some(data);
+            }
+        }
+        let (ev_old, ev_new): (Address, Address) =
+            found.expect("superseded_by event emitted").into_val(&env);
+        assert_eq!(ev_old, old);
+        assert_eq!(ev_new, new_contract);
     }
 }

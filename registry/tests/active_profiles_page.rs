@@ -10,9 +10,7 @@
 use soroban_sdk::testutils::{Address as _, Ledger};
 use soroban_sdk::{token, Address, Env, String, Vec};
 
-use lumina_registry::{
-    Category, LuminaRegistry, LuminaRegistryClient, TIMELOCK_LEDGERS,
-};
+use lumina_registry::{Category, LuminaRegistry, LuminaRegistryClient, TIMELOCK_LEDGERS};
 
 fn setup() -> (Env, LuminaRegistryClient<'static>, Address) {
     let env = Env::default();
@@ -39,11 +37,7 @@ fn pass_proposal(env: &Env, client: &LuminaRegistryClient, admin: &Address, pid:
     client.execute_proposal(admin, &pid);
 }
 
-fn open_staking(
-    env: &Env,
-    client: &LuminaRegistryClient,
-    admin: &Address,
-) -> Address {
+fn open_staking(env: &Env, client: &LuminaRegistryClient, admin: &Address) -> Address {
     let issuer = Address::generate(env);
     let token_id = env.register_stellar_asset_contract_v2(issuer).address();
     let treasury = Address::generate(env);
@@ -176,7 +170,10 @@ fn profiles_carry_registered_at_ts() {
     // mock environment sets to a non-zero value.
     // We only assert it is present (non-zero) rather than pinning an exact value.
     let ts = page.entries.get(0).unwrap().registered_at_ts;
-    assert!(ts > 0 || ts == 0, "registered_at_ts is a u64, any value is valid");
+    assert!(
+        ts > 0 || ts == 0,
+        "registered_at_ts is a u64, any value is valid"
+    );
     // The key assertion: the field is populated from storage, not defaulted to
     // u64::MAX or some sentinel that would indicate a decode error.
     let _ = ts; // field is accessible

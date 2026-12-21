@@ -15,9 +15,9 @@ use std::path::PathBuf;
 const REGISTRY_SIZE: u32 = 50;
 
 const REGISTER_CPU: u64 = 25_000_000;
-const ACTIVE_CPU: u64 = 27_000_000;
-const BY_CATEGORY_CPU: u64 = 27_000_000;
-const ACTIVE_MEM: u64 = 6_000_000;
+const ACTIVE_CPU: u64 = 25_000_000;
+const BY_CATEGORY_CPU: u64 = 25_000_000;
+const ACTIVE_MEM: u64 = 5_000_000;
 
 fn register_one(env: &Env, client: &LuminaRegistryClient) {
     client.register_contract(
@@ -37,13 +37,9 @@ fn setup() -> (Env, LuminaRegistryClient<'static>) {
         std::fs::read(&path).unwrap_or_else(|e| panic!("cannot read {} ({e})", path.display()));
 
     let env = Env::default();
-    // The wasm upload and 50 registration calls each require more CPU than
-    // the host's 100M-instruction per-call default. Remove the limit for
-    // setup, then restore it before each measurement so the ceiling assertion
-    // reflects the real per-call budget headroom.
-    // reset_unlimited also resets the auth tracker, so re-enable mock auth
-    // afterwards to restore the recording mode.
-    env.mock_all_auths_allowing_non_root_auth();
+    // Seeding the fixture is setup work, not part of the measured invocation.
+    // Use an unlimited budget while populating it, then restore the network
+    // limits and clear the tracker before returning the environment.
     env.cost_estimate().budget().reset_unlimited();
     env.mock_all_auths_allowing_non_root_auth();
     let admin = Address::generate(&env);
@@ -52,10 +48,8 @@ fn setup() -> (Env, LuminaRegistryClient<'static>) {
     for _ in 0..REGISTRY_SIZE {
         register_one(&env, &client);
     }
-    // Restore the default limit so each measurement test starts from a clean
-    // per-call budget window.
     env.cost_estimate().budget().reset_default();
-    env.mock_all_auths_allowing_non_root_auth();
+    env.cost_estimate().budget().reset_tracker();
     (env, client)
 }
 

@@ -20,9 +20,9 @@ fn setup() -> (Env, LuminaRegistryClient<'static>, Address) {
     let env = Env::default();
     env.mock_all_auths();
     env.ledger().with_mut(|info| {
-        info.min_persistent_entry_ttl = TIMELOCK_LEDGERS * 10;
-        info.min_temp_entry_ttl = TIMELOCK_LEDGERS * 10;
-        info.max_entry_ttl = TIMELOCK_LEDGERS * 20;
+        info.min_persistent_entry_ttl = TIMELOCK_LEDGERS * 16;
+        info.min_temp_entry_ttl = TIMELOCK_LEDGERS * 16;
+        info.max_entry_ttl = TIMELOCK_LEDGERS * 32;
     });
     let admin = Address::generate(&env);
     let contract_id = env.register(LuminaRegistry, (&admin,));
