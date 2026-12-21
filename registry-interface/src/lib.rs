@@ -247,6 +247,9 @@ pub trait RegistryInterface {
     /// The per-registration fee. Zero means registration is free.
     fn get_registration_fee(env: Env) -> i128;
 
+    /// The minimum stake set by governance. Zero means no minimum is set. It
+    /// only decides when `stake_crossed_minimum` is emitted: nothing is refused
+    /// or delisted for being under-staked.
     /// The stake a registration has to hold to stay listed. Zero means the
     /// threshold is not open — nothing is refused for being under-staked.
     fn get_minimum_stake(env: Env) -> i128;
