@@ -806,7 +806,7 @@ pub const ALLOWLISTED_TTL_EXTEND_TO: u32 = 3_110_400;
 /// | `Stakers(Address)` | persistent | `Vec<Address>`, who staked on a registration | none; removed when the stake reaches zero |
 /// | `VerifiedCount` | instance | `u32`, verified registrations | instance |
 /// | `StakedCount` | instance | `u32`, staked registrations | instance |
-/// | `MetadataUri(Address)` | persistent | `String`, off-chain metadata URI | none; removed by clearing the URI, kept after `deregister` |
+/// | `MetadataUri(Address)` | persistent | `String`, off-chain metadata URI | max on writes and reads; removed by clearing the URI, kept after `deregister` |
 /// | `MigrationCursor` | unused | declared, never read or written | |
 /// | `ReentrancyLock` | temporary | `bool`, external call in progress | set and removed within one invocation |
 /// | `Admin` | instance | `Address`, legacy single admin | instance; written by `__constructor`, read by `get_admin` and `transfer_ownership` |
@@ -3327,10 +3327,7 @@ impl LuminaRegistry {
             reputation,
             entry,
             superseded_by: Self::superseded_by_of(&env, &contract_id),
-            metadata_uri: env
-                .storage()
-                .persistent()
-                .get(&DataKey::MetadataUri(contract_id.clone())),
+            metadata_uri: Self::metadata_uri_of(&env, &contract_id),
             registered_at_ts: Self::contract_timestamp(&env, &contract_id),
         })
     }
@@ -3353,10 +3350,7 @@ impl LuminaRegistry {
                         result.push_back(ContractProfile {
                             reputation: Self::reputation_of(&env, &contract_id),
                             superseded_by: Self::superseded_by_of(&env, &contract_id),
-                            metadata_uri: env
-                                .storage()
-                                .persistent()
-                                .get(&DataKey::MetadataUri(contract_id.clone())),
+                            metadata_uri: Self::metadata_uri_of(&env, &contract_id),
                             registered_at_ts: Self::contract_timestamp(&env, &contract_id),
                             entry,
                         });
@@ -3595,10 +3589,7 @@ impl LuminaRegistry {
                         entries.push_back(ContractProfile {
                             reputation: Self::reputation_of(&env, &contract_id),
                             superseded_by: Self::superseded_by_of(&env, &contract_id),
-                            metadata_uri: env
-                                .storage()
-                                .persistent()
-                                .get(&DataKey::MetadataUri(contract_id.clone())),
+                            metadata_uri: Self::metadata_uri_of(&env, &contract_id),
                             registered_at_ts: env
                                 .storage()
                                 .persistent()
@@ -3686,10 +3677,7 @@ impl LuminaRegistry {
                     let reputation = Self::reputation_of(&env, &contract_id);
                     let profile = ContractProfile {
                         reputation: reputation.clone(),
-                        metadata_uri: env
-                            .storage()
-                            .persistent()
-                            .get(&DataKey::MetadataUri(contract_id.clone())),
+                        metadata_uri: Self::metadata_uri_of(&env, &contract_id),
                         superseded_by: Self::superseded_by_of(&env, &contract_id),
                         registered_at_ts: env
                             .storage()
@@ -3933,9 +3921,9 @@ impl LuminaRegistry {
         }
 
         if let Some(u) = uri {
-            env.storage()
-                .persistent()
-                .set(&DataKey::MetadataUri(contract_id.clone()), &u);
+            let key = DataKey::MetadataUri(contract_id.clone());
+            env.storage().persistent().set(&key, &u);
+            Self::extend_persistent_ttl(&env, &key);
         } else {
             env.storage()
                 .persistent()
@@ -4084,6 +4072,15 @@ impl LuminaRegistry {
     fn superseded_by_of(env: &Env, contract_id: &Address) -> Option<Address> {
         let key = DataKey::SupersededBy(contract_id.clone());
         let value = env.storage().persistent().get::<DataKey, Address>(&key);
+        if value.is_some() {
+            Self::extend_persistent_ttl(env, &key);
+        }
+        value
+    }
+
+    fn metadata_uri_of(env: &Env, contract_id: &Address) -> Option<String> {
+        let key = DataKey::MetadataUri(contract_id.clone());
+        let value = env.storage().persistent().get::<DataKey, String>(&key);
         if value.is_some() {
             Self::extend_persistent_ttl(env, &key);
         }
