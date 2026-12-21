@@ -41,8 +41,11 @@
 //! 3. After `TIMELOCK_LEDGERS` ledgers have elapsed since the proposal became
 //!    ready, anyone may call `execute_proposal`; a `proposal_executed` event
 //!    is emitted.
-//! 4. Proposals that are never executed do not expire automatically; they can
-//!    be superseded by a new proposal for the same action or simply ignored.
+//! 4. A proposal never expires: once ready and past the timelock it stays
+//!    executable, and there is no entrypoint to cancel it. If governance has
+//!    configured a proposal deposit, anyone can forfeit the deposit of an
+//!    unexecuted proposal to the treasury with `forfeit_stale_proposal_deposit`
+//!    once `PROPOSAL_EXPIRY_LEDGERS` have passed.
 //!
 //! ## Resource cost benchmarks
 //!
@@ -196,12 +199,29 @@ pub const EXPIRY_LEDGERS: u32 = 20;
 /// | 21 | `StakeNotEmpty` | The registration still holds stake, so it cannot be deregistered. | Call `withdraw_stake` until `get_stake` returns zero, then retry `deregister`. |
 /// | 22 | `InvalidRateLimit` | The rate limit configuration is invalid (zero window with a non-zero limit, or a window larger than `max_ttl`). | Pass `window_ledgers` in `1..=max_ttl` when `limit > 0`, or set `limit = 0` to disable limiting. |
 /// | 23 | `NotAllowlisted` | The owner is not allowlisted while permissioned registration is enabled. | Have governance execute `propose_set_allowlisted(owner, true)`, or disable the allowlist with `propose_set_allowlist_enabled(false)`. |
-/// | 24 | `RegistrationRateLimited` | The per-owner registration rate limit has been exceeded for the current window. | Wait for the current window to elapse, or have governance raise the limit via `propose_configure_registration_rate_limit`. |
+/// | 24 | `RegistrationRateLimited` | The per-owner registration rate limit has been exceeded for the current window. | Wait for the current window to elapse, or have governance raise the limit via `propose_set_rate_limit`. |
 /// | 25 | `InsufficientFee` | The registration fee was not paid. | Ensure the owner holds at least `get_registration_fee()` of the stake token and approves the transfer before registering. |
 /// | 26 | `InvalidTags` | The tag count exceeds 10, or a tag is longer than 16 characters. | Pass at most 10 tags, each at most 16 characters long. |
 /// | 27 | `InvalidAttestation` | Attestation label is empty, too long, or maximum reached. | Pass a non-empty label of at most 64 bytes. |
 /// | 28 | `AttestationNotFound` | Caller has no attestation to revoke on this registration. | Only revoke attestations you created. |
 /// | 29 | `OverlappingAddress` | Token or treasury address overlaps with a registered contract. | Use distinct addresses for staking config. |
+/// | 30 | `AdminSetTooSmall` | The admin set would have fewer than `MIN_ADMINS` members. | Keep at least `MIN_ADMINS` (2) admins in the set; add an admin before removing one. |
+/// | 31 | `AlreadyAdmin` | The proposed address is already a member of the admin set. | Propose an address that is not returned by `get_admins`. |
+/// | 32 | `AdminNotFound` | The address proposed for removal is not in the admin set. | Propose an address that is returned by `get_admins`. |
+/// | 33 | `ThresholdAlreadySet` | The proposed threshold equals the current threshold. | Propose a value different from `get_threshold`. |
+/// | 34 | `AlreadyVerified` | The proposed verification status already matches the registration's current status. | Check `is_verified` before proposing a change. |
+/// | 35 | `StakingAlreadyConfigured` | Staking is already configured with the proposed token and treasury. | Propose a different token or treasury, or skip the proposal. |
+/// | 36 | `InvalidInput` | An argument failed a general validity check. | Re-check the arguments against the entrypoint's documentation. |
+/// | 37 | `SlashNotFound` | No slash record exists at the given `slash_index`. | Read `get_slashes` and pass an index below its length. |
+/// | 38 | `ResponseAlreadyExists` | The slash record already has a response. | Do not retry; a response cannot be replaced. |
+/// | 39 | `ContractBalanceInsufficient` | The registry's real token balance is smaller than the total it believes is staked, so the transfer cannot proceed safely. | Do not retry; have governance investigate the stake token (see `STAKE_TOKEN_RISKS.md`). |
+/// | 40 | `StakeOverflow` | The stake arithmetic would overflow `i128`. | Pass a smaller amount. |
+/// | 41 | `InvalidUri` | The metadata URI is too long or does not use an accepted scheme. | Pass an `http://`, `https://`, `ipfs://` or `ipns://` URI of at most 2048 bytes, or `None` to clear it. |
+/// | 42 | `InvalidBatchSize` | A proposal batch is empty or holds more than `MAX_BATCH_ACTIONS` actions. | Pass between 1 and `MAX_BATCH_ACTIONS` (10) actions. |
+/// | 43 | `NestedBatch` | An action inside a proposal batch is itself a batch. | Flatten the batch into one list of actions. |
+/// | 44 | `SelfRegistration` | A registration cannot point at the registry's own address. | Register a different contract. |
+/// | 45 | `Paused` | The registry is paused, and this entrypoint is blocked while it is. | Wait for governance to execute `propose_set_paused(false)`; renew, deactivate, stake withdrawal and governance stay open while paused. |
+/// | 46 | `InvalidAdminWeight` | The proposed admin weight is zero. | Pass a weight of at least 1, or remove the admin with `propose_remove_admin`. |
 /// | 47 | `ReentrantCall` | A reentrant call entered a guarded external-call entrypoint while another external call was already in progress. | Do not reenter the registry from an external token callback; wait for the outer call to complete. |
 /// | 48 | `NoPendingTransfer` | No ownership transfer is pending for this registration. | Propose one first with `propose_ownership_transfer`. |
 /// | 49 | `InvalidProposalDeposit` | The proposal deposit amount is negative. | Pass zero (to disable) or a positive amount. |
@@ -680,7 +700,9 @@ pub const REGISTRATION_WINDOW_TTL_EXTEND_TO: u32 = LONG_LIVED_TTL_EXTEND_TO;
 #[contracttype]
 #[derive(Clone, Debug, PartialEq)]
 pub struct RegistrationWindow {
+    /// Ledger sequence at which the current window opened.
     pub started_at: u32,
+    /// Registrations the owner has made since `started_at`.
     pub count: u32,
 }
 
@@ -697,7 +719,10 @@ pub const PROPOSAL_EXPIRY_LEDGERS: u32 = 345_600;
 #[contracttype]
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProposalDepositRecord {
+    /// Amount taken from the proposer and held by the registry.
     pub amount: i128,
+    /// Ledger sequence at which the deposit was taken. The forfeit window,
+    /// `PROPOSAL_EXPIRY_LEDGERS`, is counted from here.
     pub paid_at: u32,
 }
 
@@ -811,14 +836,14 @@ pub const ALLOWLISTED_TTL_EXTEND_TO: u32 = LONG_LIVED_TTL_EXTEND_TO;
 /// | `RegistrationWindow(Address)` | persistent | `RegistrationWindow`, current window counter | extended on write to the longer of the window and 3,110,400 ledgers |
 /// | `RegistrationFee` | instance | `i128`, zero disables | instance |
 /// | `Tags(Address)` | persistent | `Vec<String>` | 30d/180d on writes and reads; removed by `deregister` |
-/// | `SupersededBy(Address)` | persistent | `Address`, replacement registration | none; removed by `deregister` |
-/// | `Attestations(Address)` | persistent | `Vec<Attestation>` | none; removed by `deregister` |
+/// | `SupersededBy(Address)` | persistent | `Address`, replacement registration | max on writes and reads; removed by `deregister` |
+/// | `Attestations(Address)` | persistent | `Vec<Attestation>` | max on writes and reads; removed by `deregister` |
 /// | `PendingOwner(Address)` | persistent | `Address`, offered new owner | max on propose; removed on accept, cancel, admin transfer or `deregister` |
 /// | `TotalStaked` | instance | `i128`, stake across all registrations | instance |
 /// | `Stakers(Address)` | persistent | `Vec<Address>`, who staked on a registration | none; removed when the stake reaches zero |
 /// | `VerifiedCount` | instance | `u32`, verified registrations | instance |
 /// | `StakedCount` | instance | `u32`, staked registrations | instance |
-/// | `MetadataUri(Address)` | persistent | `String`, off-chain metadata URI | none; removed by clearing the URI, kept after `deregister` |
+/// | `MetadataUri(Address)` | persistent | `String`, off-chain metadata URI | max on writes and reads; removed by clearing the URI, kept after `deregister` |
 /// | `MigrationCursor` | unused | declared, never read or written | |
 /// | `ReentrancyLock` | temporary | `bool`, external call in progress | set and removed within one invocation |
 /// | `Admin` | instance | `Address`, legacy single admin | instance; written by `__constructor`, read by `get_admin` and `transfer_ownership` |
@@ -1537,10 +1562,9 @@ impl LuminaRegistry {
 
     /// Govern a fixed-window per-owner registration limit. Zero disables it.
     ///
-    /// Named `propose_set_rate_limit` rather than the longer
-    /// `propose_configure_registration_rate_limit`: Soroban caps exported
-    /// contract function names at 32 characters, and the descriptive spelling
-    /// overflows that (41 chars), which the SDK rejects at compile time.
+    /// The name is short on purpose: Soroban caps exported contract function
+    /// names at 32 characters, and the descriptive spelling would be 41, which
+    /// the SDK rejects at compile time.
     pub fn propose_set_rate_limit(
         env: Env,
         proposer: Address,
@@ -2338,6 +2362,15 @@ impl LuminaRegistry {
     ) -> Result<(), RegistryError> {
         let _reentrancy_guard = ReentrancyGuard::enter(&env)?;
         owner.require_auth();
+        // Pause guard: reject writes when paused.
+        if env
+            .storage()
+            .instance()
+            .get(&DataKey::Paused)
+            .unwrap_or(false)
+        {
+            return Err(RegistryError::Paused);
+        }
 
         if entries.is_empty() {
             return Err(RegistryError::InvalidMetadata);
@@ -2577,6 +2610,15 @@ impl LuminaRegistry {
         replacement: Address,
     ) -> Result<(), RegistryError> {
         access_control::require_auth(&owner);
+        // Pause guard: reject writes when paused.
+        if env
+            .storage()
+            .instance()
+            .get(&DataKey::Paused)
+            .unwrap_or(false)
+        {
+            return Err(RegistryError::Paused);
+        }
 
         let old_entry: ContractEntry = env
             .storage()
@@ -2596,9 +2638,9 @@ impl LuminaRegistry {
             return Err(RegistryError::Unauthorized);
         }
 
-        env.storage()
-            .persistent()
-            .set(&DataKey::SupersededBy(contract_id.clone()), &replacement);
+        let key = DataKey::SupersededBy(contract_id.clone());
+        env.storage().persistent().set(&key, &replacement);
+        Self::extend_persistent_ttl(&env, &key);
 
         env.events().publish(
             (Symbol::new(&env, "superseded_by"),),
@@ -2618,6 +2660,15 @@ impl LuminaRegistry {
         label: String,
     ) -> Result<(), RegistryError> {
         access_control::require_auth(&attester);
+        // Pause guard: reject writes when paused.
+        if env
+            .storage()
+            .instance()
+            .get(&DataKey::Paused)
+            .unwrap_or(false)
+        {
+            return Err(RegistryError::Paused);
+        }
 
         if !env
             .storage()
@@ -2646,9 +2697,7 @@ impl LuminaRegistry {
                             created_at,
                         },
                     );
-                    env.storage()
-                        .persistent()
-                        .set(&DataKey::Attestations(contract_id.clone()), &attestations);
+                    Self::set_attestations(&env, &contract_id, &attestations);
                     env.events().publish(
                         (Symbol::new(&env, "attestation_updated"),),
                         (contract_id, attester, recorded),
@@ -2667,9 +2716,7 @@ impl LuminaRegistry {
             label: label.clone(),
             created_at,
         });
-        env.storage()
-            .persistent()
-            .set(&DataKey::Attestations(contract_id.clone()), &attestations);
+        Self::set_attestations(&env, &contract_id, &attestations);
 
         env.events().publish(
             (Symbol::new(&env, "attestation_added"),),
@@ -2686,6 +2733,10 @@ impl LuminaRegistry {
         contract_id: Address,
     ) -> Result<u32, RegistryError> {
         access_control::require_auth(&attester);
+        // Deliberately not guarded by the pause flag: revoking removes a claim
+        // the attester no longer stands behind, and blocking it during an
+        // incident would keep a withdrawn claim visible. See the pause-behaviour
+        // table in `registry/tests/pause_deregister.rs`.
 
         if !env
             .storage()
@@ -2708,9 +2759,7 @@ impl LuminaRegistry {
 
         attestations.remove(index);
         let remaining = attestations.len();
-        env.storage()
-            .persistent()
-            .set(&DataKey::Attestations(contract_id), &attestations);
+        Self::set_attestations(&env, &contract_id, &attestations);
 
         env.events().publish(
             (Symbol::new(&env, "attestation_revoked"),),
@@ -3353,14 +3402,8 @@ impl LuminaRegistry {
         Ok(ContractProfile {
             reputation,
             entry,
-            superseded_by: env
-                .storage()
-                .persistent()
-                .get(&DataKey::SupersededBy(contract_id.clone())),
-            metadata_uri: env
-                .storage()
-                .persistent()
-                .get(&DataKey::MetadataUri(contract_id.clone())),
+            superseded_by: Self::superseded_by_of(&env, &contract_id),
+            metadata_uri: Self::metadata_uri_of(&env, &contract_id),
             registered_at_ts: Self::contract_timestamp(&env, &contract_id),
         })
     }
@@ -3382,14 +3425,8 @@ impl LuminaRegistry {
                     if entry.active {
                         result.push_back(ContractProfile {
                             reputation: Self::reputation_of(&env, &contract_id),
-                            superseded_by: env
-                                .storage()
-                                .persistent()
-                                .get(&DataKey::SupersededBy(contract_id.clone())),
-                            metadata_uri: env
-                                .storage()
-                                .persistent()
-                                .get(&DataKey::MetadataUri(contract_id.clone())),
+                            superseded_by: Self::superseded_by_of(&env, &contract_id),
+                            metadata_uri: Self::metadata_uri_of(&env, &contract_id),
                             registered_at_ts: Self::contract_timestamp(&env, &contract_id),
                             entry,
                         });
@@ -3530,14 +3567,6 @@ impl LuminaRegistry {
     /// page. The position is anchored to a registration rather than to a
     /// numeric index, so a registration inserted while the caller is walking is
     /// appended after the cursor and neither duplicates nor skips an entry
-    /// Cursor-based listing of active registrations, for callers walking the
-    /// whole registry.
-    ///
-    /// `cursor` is the `contract_id` of the last entry the previous call
-    /// returned (`None` to start at the beginning), and `limit` bounds this
-    /// page. The position is anchored to a registration rather than to a
-    /// numeric index, so a registration inserted while the caller is walking is
-    /// appended after the cursor and neither duplicates nor skips an entry
     /// already returned — the stability the offset form cannot offer.
     ///
     /// Typical loop:
@@ -3627,14 +3656,8 @@ impl LuminaRegistry {
                     if entry.active {
                         entries.push_back(ContractProfile {
                             reputation: Self::reputation_of(&env, &contract_id),
-                            superseded_by: env
-                                .storage()
-                                .persistent()
-                                .get(&DataKey::SupersededBy(contract_id.clone())),
-                            metadata_uri: env
-                                .storage()
-                                .persistent()
-                                .get(&DataKey::MetadataUri(contract_id.clone())),
+                            superseded_by: Self::superseded_by_of(&env, &contract_id),
+                            metadata_uri: Self::metadata_uri_of(&env, &contract_id),
                             registered_at_ts: env
                                 .storage()
                                 .persistent()
@@ -3722,14 +3745,8 @@ impl LuminaRegistry {
                     let reputation = Self::reputation_of(&env, &contract_id);
                     let profile = ContractProfile {
                         reputation: reputation.clone(),
-                        metadata_uri: env
-                            .storage()
-                            .persistent()
-                            .get(&DataKey::MetadataUri(contract_id.clone())),
-                        superseded_by: env
-                            .storage()
-                            .persistent()
-                            .get(&DataKey::SupersededBy(contract_id.clone())),
+                        metadata_uri: Self::metadata_uri_of(&env, &contract_id),
+                        superseded_by: Self::superseded_by_of(&env, &contract_id),
                         registered_at_ts: env
                             .storage()
                             .persistent()
@@ -3972,9 +3989,9 @@ impl LuminaRegistry {
         }
 
         if let Some(u) = uri {
-            env.storage()
-                .persistent()
-                .set(&DataKey::MetadataUri(contract_id.clone()), &u);
+            let key = DataKey::MetadataUri(contract_id.clone());
+            env.storage().persistent().set(&key, &u);
+            Self::extend_persistent_ttl(&env, &key);
         } else {
             env.storage()
                 .persistent()
@@ -5007,10 +5024,23 @@ impl LuminaRegistry {
     }
 
     fn attestations_of(env: &Env, contract_id: &Address) -> Vec<Attestation> {
-        env.storage()
+        let key = DataKey::Attestations(contract_id.clone());
+        let stored = env
+            .storage()
             .persistent()
-            .get(&DataKey::Attestations(contract_id.clone()))
-            .unwrap_or(Vec::new(env))
+            .get::<DataKey, Vec<Attestation>>(&key);
+        if stored.is_some() {
+            Self::extend_persistent_ttl(env, &key);
+        }
+        stored.unwrap_or(Vec::new(env))
+    }
+
+    /// Write a registration's attestations and extend the entry's TTL. An
+    /// archived entry reads as "no attestations", so every write goes here.
+    fn set_attestations(env: &Env, contract_id: &Address, attestations: &Vec<Attestation>) {
+        let key = DataKey::Attestations(contract_id.clone());
+        env.storage().persistent().set(&key, attestations);
+        Self::extend_persistent_ttl(env, &key);
     }
 
     fn slash_history(env: &Env, contract_id: &Address) -> Vec<SlashRecord> {
@@ -5050,6 +5080,9 @@ impl LuminaRegistry {
         Self::extend_persistent_ttl(env, &key);
     }
 
+    /// Raise a persistent entry's TTL to the network maximum once it falls
+    /// below half of it. The thresholds are derived from `max_ttl` here on
+    /// purpose; there are no separate persistent-TTL constants to keep in step.
     fn extend_persistent_ttl(env: &Env, key: &DataKey) {
         let max_ttl = env.storage().max_ttl();
         env.storage()

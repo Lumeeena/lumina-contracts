@@ -18,8 +18,11 @@
 //! | `set_categories` | blocked | Rewrites category indexes; same rationale as registration. |
 //! | `set_tags` | blocked | Tags are metadata that consumers filter on; a paused registry should not let new content in (#464). |
 //! | `deregister` | blocked | Deletes state and rewrites three indexes; could destroy evidence (#474). |
+//! | `attest` | blocked | Attestations are third-party claims; allowing them mid-pause lets claims pile up that governance cannot yet review (#466). |
+//! | `set_superseded_by` | blocked | A succession pointer redirects consumers to another contract; changing it mid-incident could be abused, and `deactivate` already lets an owner stop discovery (#465). |
 //! | `renew` | allowed | Pays no fee, adds no surface; blocking it during a long pause would let honest registrations lapse (#469). |
 //! | `deactivate` | allowed | Safe direction only; an owner wanting out during an incident must not be trapped (#473). |
+//! | `revoke_attestation` | allowed | Removes a claim the attester no longer stands behind; blocking it would keep a withdrawn claim visible (#467). |
 //! | `withdraw_stake` | allowed | Stakers must not be trapped by the pause. |
 //! | all reads | allowed | Indexers must not go blind. |
 //! | governance (`propose_*`, `approve_proposal`, `execute_proposal`) | allowed | Otherwise a pause would have no exit path (#475). |
