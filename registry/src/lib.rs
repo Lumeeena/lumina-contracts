@@ -2685,7 +2685,7 @@ impl LuminaRegistry {
 
         attestations.push_back(Attestation {
             attester: attester.clone(),
-            label,
+            label: label.clone(),
             created_at,
         });
         env.storage()
@@ -2694,7 +2694,7 @@ impl LuminaRegistry {
 
         env.events().publish(
             (Symbol::new(&env, "attestation_added"),),
-            (contract_id, attester, attestations.len()),
+            (contract_id, attester, label),
         );
 
         Ok(())
@@ -3222,6 +3222,14 @@ impl LuminaRegistry {
         }
     }
 
+    /// Return the stored slash records for `contract_id`, oldest first.
+    ///
+    /// The registry does not cap or prune this history. If no slash records
+    /// are stored for the address, this returns an empty vector. This read
+    /// does not require authorization.
+    ///
+    /// This entrypoint returns `Vec<SlashRecord>` directly and does not return
+    /// a [`RegistryError`].
     pub fn get_slashes(env: Env, contract_id: Address) -> Vec<SlashRecord> {
         Self::slash_history(&env, &contract_id)
     }
