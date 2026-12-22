@@ -227,8 +227,10 @@ stellar contract invoke \
 
 Until it is accepted, the owner can withdraw the offer with
 `cancel_ownership_transfer --owner <G...> --contract_id <C...>`. If the owner key
-is lost, an admin can reassign the registration with
-`transfer_ownership --caller <admin-G...> --contract_id <C...> --new_owner <G...>`.
+is lost, an admin proposes a reassignment with
+`propose_admin_transfer --proposer <admin-G...> --contract_id <C...> --new_owner <G...>`.
+Other admins approve it with `approve_proposal`, and after the timelock anyone
+runs `execute_proposal --proposal_id <id>`.
 
 Renew the registration before it expires, about a year after registering (see
 [Registration expiry and renewal](./README.md#registration-expiry-and-renewal)):

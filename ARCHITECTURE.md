@@ -162,10 +162,11 @@ release and documented as deprecated.
    counters.
 3. The owner may update metadata, tags, and categories. An owner transfers
    in two steps (`propose_ownership_transfer`, then `accept_ownership` by the new
-   owner) and can cancel in between. An admin can reassign in one step with
-   `transfer_ownership` to recover a lost key; the legacy single-admin slot is
-   also accepted there. Either route moves the address from the previous owner's
-   index to the new owner's and clears any pending offer.
+   owner) and can cancel in between. An admin can reassign a registration to
+   recover a lost key with `propose_admin_transfer`, which takes effect only
+   after approval and the timelock. The legacy single-admin slot grants nothing.
+   Either route moves the address from the previous owner's index to the new
+   owner's and clears any pending offer.
 4. `deactivate` is an immediate owner action. It clears only `active`; listing
    views filter the entry out while its metadata, reputation, and history
    remain available. Governance may deactivate somebody else's registration

@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ## Version 8
 
 ### Interface Changes
+- **Admin ownership transfers go through governance** -- `transfer_ownership` is removed. An admin reassigns a registration with `propose_admin_transfer`, then approval, the timelock and `execute_proposal`, like every other action on someone else's registration. The legacy `DataKey::Admin` slot no longer authorises anything (#435, #436).
+- **`propose_migrate_category(proposer, from, to)`** -- proposes a category remap through governance, like the other `propose_*` entrypoints (#441).
 - **Cursor listings** -- added `get_active_contracts_after`, `get_contracts_by_category_after` and `get_contracts_by_owner_after`. The cursor is the `contract_id` of the last entry returned, so a registration inserted mid-walk neither duplicates nor skips an entry. A cursor whose registration was deregistered ends the walk. The offset listings stay for one release and are deprecated (#26).
 
 ### Storage Changes
