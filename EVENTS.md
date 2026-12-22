@@ -42,7 +42,7 @@ Events are the integration surface for downstream consumers, serving as the inte
 | `admin_removed` | `(admin_to_remove: Address,)` | When a governance admin is removed via executed proposal. | | `admin_removed_event_payload` |
 | `admin_weight_set` | `(admin: Address, weight: u32)` | When an admin's voting weight is set via executed proposal. | | `admin_weight_set_event_payload` |
 | `threshold_changed` | `(new_threshold: u32,)` | When the multisig approval threshold is changed. | | `propose_change_threshold_changes_the_threshold` |
-| `staking_configured` | `(token_id: Address, treasury: Address, decimals: u32)` | When governance configures the staking token and treasury. | | `configure_staking_records_token_and_treasury` |
+| `staking_configured` | `(prev_token: Option<Address>, prev_treasury: Option<Address>, token_id: Address, treasury: Address)` | When governance configures the staking token and treasury. The leading `prev_*` slots are `None` on the first configuration and carry the superseded pair on a reconfiguration. | Indexer, History | `staking_configured_event_payload` |
 | `allowlist_mode_changed` | `(enabled: bool,)` | When governance enables or disables the owner allowlist. | | `allowlist_mode_can_be_toggled` |
 | `owner_allowlisted` | `(owner: Address, allowed: bool)` | When governance adds or removes an owner from the allowlist. | | `owner_can_be_added_to_allowlist` |
 | `registration_rate_limit_changed` | `(limit: u32, window: u32)` | When governance updates the rate limit parameters. | | `registration_rate_limit_can_be_changed` |
