@@ -2368,6 +2368,21 @@ impl LuminaRegistry {
         env.storage()
             .persistent()
             .remove(&DataKey::Attestations(contract_id.clone()));
+        // MetadataUri, registration timestamp, and expiry belong to this
+        // registration. Leaving them behind would leak stale state into a
+        // future re-registration of the same contract address.
+        env.storage()
+            .persistent()
+            .remove(&DataKey::MetadataUri(contract_id.clone()));
+        env.storage()
+            .persistent()
+            .remove(&DataKey::ContractTimestamp(contract_id.clone()));
+        env.storage()
+            .persistent()
+            .remove(&DataKey::Expiry(contract_id.clone()));
+        env.storage()
+            .persistent()
+            .remove(&DataKey::Stakers(contract_id.clone()));
 
         if was_verified {
             let count: u32 = env
@@ -2551,6 +2566,11 @@ impl LuminaRegistry {
 
         Self::consume_registration_rate(&env, &owner)?;
 
+        let mut owned = Self::owner_index(&env, &owner);
+        if owned.len() >= MAX_CONTRACTS_PER_OWNER {
+            return Err(RegistryError::InvalidInput);
+        }
+
         let fee: i128 = env
             .storage()
             .instance()
@@ -2579,7 +2599,6 @@ impl LuminaRegistry {
             &(env.ledger().sequence() + EXPIRY_LEDGERS),
         );
         Self::extend_persistent_ttl(&env, &DataKey::Expiry(contract_id.clone()));
-        let mut owned = Self::owner_index(&env, &owner);
         owned.push_back(contract_id.clone());
         Self::set_owner_index(&env, &owner, &owned);
 
@@ -2683,6 +2702,12 @@ impl LuminaRegistry {
             Self::dedup_categories(&env, &entry.categories)?;
         }
 
+        let mut owned = Self::owner_index(&env, &owner);
+        let projected = owned.len() as u64 + entries.len() as u64;
+        if projected > MAX_CONTRACTS_PER_OWNER as u64 {
+            return Err(RegistryError::InvalidInput);
+        }
+
         let fee: i128 = env
             .storage()
             .instance()
@@ -2717,7 +2742,6 @@ impl LuminaRegistry {
                 &(env.ledger().sequence() + EXPIRY_LEDGERS),
             );
             Self::extend_persistent_ttl(&env, &DataKey::Expiry(entry.contract_id.clone()));
-            let mut owned = Self::owner_index(&env, &owner);
             owned.push_back(entry.contract_id.clone());
             Self::set_owner_index(&env, &owner, &owned);
 
@@ -3086,18 +3110,32 @@ impl LuminaRegistry {
 
         Self::credit_owner_only_stake(&env, &contract_id, &entry.owner);
         let old_stake = Self::stake_of(&env, &contract_id);
-        let staked = old_stake + amount;
+        let staked = old_stake
+            .checked_add(amount)
+            .ok_or(RegistryError::StakeOverflow)?;
+        let mut stakers = Self::stakers_of(&env, &contract_id);
+        let previous = Self::stake_of_staker(&env, &contract_id, &staker);
+        let next_staker_stake = previous
+            .checked_add(amount)
+            .ok_or(RegistryError::StakeOverflow)?;
+        let total_staked: i128 = env
+            .storage()
+            .instance()
+            .get(&DataKey::TotalStaked)
+            .unwrap_or(0);
+        let next_total_staked = total_staked
+            .checked_add(amount)
+            .ok_or(RegistryError::StakeOverflow)?;
+
         Self::set_stake(&env, &contract_id, staked);
 
-        let mut stakers = Self::stakers_of(&env, &contract_id);
         if !stakers.contains(&staker) {
             stakers.push_back(staker.clone());
             env.storage()
                 .persistent()
                 .set(&DataKey::Stakers(contract_id.clone()), &stakers);
         }
-        let previous = Self::stake_of_staker(&env, &contract_id, &staker);
-        Self::set_stake_of_staker(&env, &contract_id, &staker, previous + amount);
+        Self::set_stake_of_staker(&env, &contract_id, &staker, next_staker_stake);
 
         if old_stake == 0 && staked > 0 {
             let count: u32 = env
@@ -3110,14 +3148,9 @@ impl LuminaRegistry {
                 .set(&DataKey::StakedCount, &(count + 1));
         }
 
-        let total_staked: i128 = env
-            .storage()
-            .instance()
-            .get(&DataKey::TotalStaked)
-            .unwrap_or(0);
         env.storage()
             .instance()
-            .set(&DataKey::TotalStaked, &(total_staked + amount));
+            .set(&DataKey::TotalStaked, &next_total_staked);
 
         let minimum: i128 = env
             .storage()
@@ -3198,14 +3231,20 @@ impl LuminaRegistry {
             &staked,
         );
 
-        Self::set_stake_of_staker(&env, &contract_id, &staker, 0);
+        env.storage()
+            .persistent()
+            .remove(&DataKey::StakeOf(contract_id.clone(), staker.clone()));
         let total_before = Self::stake_of(&env, &contract_id);
         let remaining = total_before - staked;
-        Self::set_stake(&env, &contract_id, remaining);
         if remaining == 0 {
             env.storage()
                 .persistent()
+                .remove(&DataKey::Stake(contract_id.clone()));
+            env.storage()
+                .persistent()
                 .remove(&DataKey::Stakers(contract_id.clone()));
+        } else {
+            Self::set_stake(&env, &contract_id, remaining);
         }
 
         // Decrement staked contract count
@@ -4370,24 +4409,6 @@ impl LuminaRegistry {
             CATEGORIES_TTL_THRESHOLD,
             CATEGORIES_TTL_EXTEND_TO,
         );
-    }
-
-    fn superseded_by_of(env: &Env, contract_id: &Address) -> Option<Address> {
-        let key = DataKey::SupersededBy(contract_id.clone());
-        let value = env.storage().persistent().get::<DataKey, Address>(&key);
-        if value.is_some() {
-            Self::extend_persistent_ttl(env, &key);
-        }
-        value
-    }
-
-    fn metadata_uri_of(env: &Env, contract_id: &Address) -> Option<String> {
-        let key = DataKey::MetadataUri(contract_id.clone());
-        let value = env.storage().persistent().get::<DataKey, String>(&key);
-        if value.is_some() {
-            Self::extend_persistent_ttl(env, &key);
-        }
-        value
     }
 
     fn verified_of(env: &Env, contract_id: &Address) -> bool {
@@ -11404,5 +11425,304 @@ mod test {
             found.expect("superseded_by event emitted").into_val(&env);
         assert_eq!(ev_old, old);
         assert_eq!(ev_new, new_contract);
+    }
+
+    // ── #431 / #432: deregister cleanup ─────────────────────────────────────
+
+    fn register_fully_populated(
+        env: &Env,
+        client: &LuminaRegistryClient<'_>,
+        admin: &Address,
+        owner: &Address,
+        contract_id: &Address,
+        token_id: &Address,
+    ) {
+        let replacement = Address::generate(env);
+        client.register_contract(
+            owner,
+            contract_id,
+            &String::from_str(env, "Full"),
+            &String::from_str(env, "Fully populated"),
+            &default_cats(env),
+        );
+        client.register_contract(
+            owner,
+            &replacement,
+            &String::from_str(env, "Replacement"),
+            &String::from_str(env, "Replacement"),
+            &default_cats(env),
+        );
+        client.set_tags(
+            owner,
+            contract_id,
+            &Vec::from_array(env, [String::from_str(env, "tag1")]),
+        );
+        client.attest(owner, contract_id, &String::from_str(env, "audited"));
+        client.update_metadata_uri(
+            owner,
+            contract_id,
+            &Some(String::from_str(env, "ipfs://old-metadata")),
+        );
+        client.set_superseded_by(owner, contract_id, &replacement);
+        mint(env, token_id, owner, 100);
+        client.stake(owner, contract_id, &100);
+        let pid = client.propose_slash(admin, contract_id, &10, &String::from_str(env, "reason"));
+        pass_proposal(env, client, admin, pid);
+        client.deactivate(owner, contract_id);
+        advance_ledger(env, SLASH_LOCK_LEDGERS.max(UNBONDING_LEDGERS));
+        client.withdraw_stake(owner, contract_id);
+    }
+
+    #[test]
+    fn deregister_clears_metadata_uri_timestamp_and_expiry() {
+        let (env, client, admin, token_id, _treasury) = setup_staking();
+        let owner = Address::generate(&env);
+        let target = Address::generate(&env);
+        register_fully_populated(&env, &client, &admin, &owner, &target, &token_id);
+
+        client.deregister(&owner, &target);
+
+        env.as_contract(&client.address, || {
+            assert!(!env
+                .storage()
+                .persistent()
+                .has(&DataKey::Contract(target.clone())));
+            assert!(!env
+                .storage()
+                .persistent()
+                .has(&DataKey::MetadataUri(target.clone())));
+            assert!(!env
+                .storage()
+                .persistent()
+                .has(&DataKey::ContractTimestamp(target.clone())));
+            assert!(!env
+                .storage()
+                .persistent()
+                .has(&DataKey::Expiry(target.clone())));
+        });
+
+        // Re-register same address: stale URI/timestamp/expiry must not leak.
+        client.register_contract(
+            &owner,
+            &target,
+            &String::from_str(&env, "Fresh"),
+            &String::from_str(&env, "Fresh registration"),
+            &default_cats(&env),
+        );
+        let profile = client.get_contract_profile(&target);
+        assert_eq!(profile.metadata_uri, None);
+        assert_eq!(profile.registered_at_ts, env.ledger().timestamp());
+    }
+
+    #[test]
+    fn deregister_removes_every_per_registration_key_except_slashes() {
+        let (env, client, admin, token_id, _treasury) = setup_staking();
+        let owner = Address::generate(&env);
+        let target = Address::generate(&env);
+        register_fully_populated(&env, &client, &admin, &owner, &target, &token_id);
+
+        client.deregister(&owner, &target);
+
+        env.as_contract(&client.address, || {
+            let keys = [
+                env.storage()
+                    .persistent()
+                    .has(&DataKey::Contract(target.clone())),
+                env.storage()
+                    .persistent()
+                    .has(&DataKey::Stake(target.clone())),
+                env.storage()
+                    .persistent()
+                    .has(&DataKey::Verified(target.clone())),
+                env.storage()
+                    .persistent()
+                    .has(&DataKey::WithdrawLockedUntil(target.clone())),
+                env.storage()
+                    .persistent()
+                    .has(&DataKey::Categories(target.clone())),
+                env.storage()
+                    .persistent()
+                    .has(&DataKey::Tags(target.clone())),
+                env.storage()
+                    .persistent()
+                    .has(&DataKey::SupersededBy(target.clone())),
+                env.storage()
+                    .persistent()
+                    .has(&DataKey::Attestations(target.clone())),
+                env.storage()
+                    .persistent()
+                    .has(&DataKey::MetadataUri(target.clone())),
+                env.storage()
+                    .persistent()
+                    .has(&DataKey::ContractTimestamp(target.clone())),
+                env.storage()
+                    .persistent()
+                    .has(&DataKey::Expiry(target.clone())),
+                env.storage()
+                    .persistent()
+                    .has(&DataKey::PendingOwner(target.clone())),
+                env.storage()
+                    .persistent()
+                    .has(&DataKey::Stakers(target.clone())),
+                env.storage()
+                    .persistent()
+                    .has(&DataKey::StakeOf(target.clone(), owner.clone())),
+            ];
+            assert!(keys.iter().all(|present| !*present));
+            assert!(env
+                .storage()
+                .persistent()
+                .has(&DataKey::Slashes(target.clone())));
+        });
+    }
+
+    // ── #433: StakeOverflow ─────────────────────────────────────────────────
+
+    #[test]
+    fn stake_returns_overflow_when_total_stake_would_exceed_i128() {
+        let (env, client, _admin, token_id, _treasury) = setup_staking();
+        let (owner, target) = register_sample(&env, &client);
+        mint(&env, &token_id, &owner, 10);
+
+        env.as_contract(&client.address, || {
+            env.storage()
+                .persistent()
+                .set(&DataKey::Stake(target.clone()), &i128::MAX);
+        });
+
+        let before_owner = balance(&env, &token_id, &owner);
+        let before_contract = balance(&env, &token_id, &client.address);
+        let res = client.try_stake(&owner, &target, &1);
+        assert_eq!(res, Err(Ok(RegistryError::StakeOverflow)));
+        assert_eq!(client.get_stake(&target), i128::MAX);
+        assert_eq!(balance(&env, &token_id, &owner), before_owner);
+        assert_eq!(balance(&env, &token_id, &client.address), before_contract);
+    }
+
+    #[test]
+    fn stake_returns_overflow_when_staker_balance_would_exceed_i128() {
+        let (env, client, _admin, token_id, _treasury) = setup_staking();
+        let (owner, target) = register_sample(&env, &client);
+        mint(&env, &token_id, &owner, 10);
+
+        env.as_contract(&client.address, || {
+            env.storage()
+                .persistent()
+                .set(&DataKey::Stake(target.clone()), &0i128);
+            env.storage()
+                .persistent()
+                .set(&DataKey::StakeOf(target.clone(), owner.clone()), &i128::MAX);
+        });
+
+        let res = client.try_stake(&owner, &target, &1);
+        assert_eq!(res, Err(Ok(RegistryError::StakeOverflow)));
+        assert_eq!(client.get_stake(&target), 0);
+        let staker_stake = env.as_contract(&client.address, || {
+            env.storage()
+                .persistent()
+                .get::<DataKey, i128>(&DataKey::StakeOf(target.clone(), owner.clone()))
+                .unwrap_or(0)
+        });
+        assert_eq!(staker_stake, i128::MAX);
+    }
+
+    #[test]
+    fn stake_returns_overflow_when_total_staked_counter_would_exceed_i128() {
+        let (env, client, _admin, token_id, _treasury) = setup_staking();
+        let (owner, target) = register_sample(&env, &client);
+        mint(&env, &token_id, &owner, 10);
+
+        env.as_contract(&client.address, || {
+            env.storage()
+                .instance()
+                .set(&DataKey::TotalStaked, &i128::MAX);
+        });
+
+        let res = client.try_stake(&owner, &target, &1);
+        assert_eq!(res, Err(Ok(RegistryError::StakeOverflow)));
+        let total: i128 = env.as_contract(&client.address, || {
+            env.storage()
+                .instance()
+                .get(&DataKey::TotalStaked)
+                .unwrap_or(0)
+        });
+        assert_eq!(total, i128::MAX);
+        assert_eq!(client.get_stake(&target), 0);
+    }
+
+    // ── #434: MAX_CONTRACTS_PER_OWNER ───────────────────────────────────────
+
+    #[test]
+    fn register_contract_rejects_101st_registration_for_owner() {
+        let (env, client, _admin) = setup();
+        let owner = Address::generate(&env);
+
+        for _ in 0..(MAX_CONTRACTS_PER_OWNER as usize) {
+            let contract_id = Address::generate(&env);
+            client.register_contract(
+                &owner,
+                &contract_id,
+                &String::from_str(&env, "C"),
+                &String::from_str(&env, "D"),
+                &default_cats(&env),
+            );
+        }
+
+        let overflow = Address::generate(&env);
+        let res = client.try_register_contract(
+            &owner,
+            &overflow,
+            &String::from_str(&env, "C"),
+            &String::from_str(&env, "D"),
+            &default_cats(&env),
+        );
+        assert_eq!(res, Err(Ok(RegistryError::InvalidInput)));
+        assert!(!client.is_registered(&overflow));
+    }
+
+    #[test]
+    fn register_contracts_rejects_batch_that_crosses_owner_cap() {
+        let (env, client, _admin) = setup();
+        let owner = Address::generate(&env);
+
+        for _ in 0..(MAX_CONTRACTS_PER_OWNER as usize - 1) {
+            let contract_id = Address::generate(&env);
+            client.register_contract(
+                &owner,
+                &contract_id,
+                &String::from_str(&env, "C"),
+                &String::from_str(&env, "D"),
+                &default_cats(&env),
+            );
+        }
+
+        let a = Address::generate(&env);
+        let b = Address::generate(&env);
+        let entries = Vec::from_array(
+            &env,
+            [
+                RegistrationEntry {
+                    contract_id: a.clone(),
+                    name: String::from_str(&env, "A"),
+                    description: String::from_str(&env, "A"),
+                    categories: default_cats(&env),
+                },
+                RegistrationEntry {
+                    contract_id: b.clone(),
+                    name: String::from_str(&env, "B"),
+                    description: String::from_str(&env, "B"),
+                    categories: default_cats(&env),
+                },
+            ],
+        );
+
+        let res = client.try_register_contracts(&owner, &entries);
+        assert_eq!(res, Err(Ok(RegistryError::InvalidInput)));
+        assert!(!client.is_registered(&a));
+        assert!(!client.is_registered(&b));
+        assert_eq!(
+            client.get_contracts_by_owner(&owner, &0, &200).len(),
+            MAX_CONTRACTS_PER_OWNER - 1
+        );
     }
 }
