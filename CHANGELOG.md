@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## Version 8
 
+### Behaviour Changes
+- **Offset listings count active entries** -- `offset` and `limit` on `get_active_contracts`, `get_active_contract_ids`, `get_active_profiles`, `get_active_contracts_by_category` and the `*_page` views now count active registrations, not raw index positions. Advancing `offset` by `limit` no longer re-reads or skips entries.
+- **Listing `limit` is capped** -- every listing view clamps `limit` to 100 (`MAX_PAGE_SIZE`) instead of trapping on large values.
+- **Checks-effects-interactions in `register_contract` and `stake`** -- state is written before the fee or stake token transfer. The reentrancy guard is kept. A failed transfer rolls the transaction back.
+- **`revoke_approval(admin, proposal_id)`** -- an admin can withdraw an approval until the proposal executes. If the weight drops below the threshold, readiness is reset. Emits `proposal_approval_revoked`.
+
 ### Interface Changes
 - **Cursor listings** -- added `get_active_contracts_after`, `get_contracts_by_category_after` and `get_contracts_by_owner_after`. The cursor is the `contract_id` of the last entry returned, so a registration inserted mid-walk neither duplicates nor skips an entry. A cursor whose registration was deregistered ends the walk. The offset listings stay for one release and are deprecated (#26).
 

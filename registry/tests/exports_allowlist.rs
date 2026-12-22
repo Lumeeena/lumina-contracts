@@ -38,6 +38,7 @@ const EXPECTED_EXPORTS: &[&str] = &[
     "__constructor",
     "accept_ownership",
     "approve_proposal",
+    "revoke_approval",
     "attest",
     "can_slash",
     "cancel_ownership_transfer",
