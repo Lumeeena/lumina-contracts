@@ -120,7 +120,7 @@ fn deactivate_succeeds_while_paused() {
     client.deactivate(&owner, &target);
 
     let profile = client.get_contract_profile(&target);
-    assert_eq!(profile.entry.active, false);
+    assert!(!profile.entry.active);
 
     let after = client.get_registry_stats();
     assert_eq!(after.active_count, before.active_count - 1);
@@ -154,5 +154,5 @@ fn deactivate_is_restored_after_unpause() {
     );
     client.deactivate(&owner2, &target2);
     let profile = client.get_contract_profile(&target2);
-    assert_eq!(profile.entry.active, false);
+    assert!(!profile.entry.active);
 }

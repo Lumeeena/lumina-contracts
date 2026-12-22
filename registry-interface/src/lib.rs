@@ -247,9 +247,6 @@ pub trait RegistryInterface {
     /// The per-registration fee. Zero means registration is free.
     fn get_registration_fee(env: Env) -> i128;
 
-    /// The deposit required to open a governance proposal; zero disables it.
-    fn get_proposal_deposit(env: Env) -> i128;
-
 /// The stake a registration has to hold to stay listed. Zero means the
     /// threshold is not open — nothing is refused for being under-staked.
     fn get_minimum_stake(env: Env) -> i128;

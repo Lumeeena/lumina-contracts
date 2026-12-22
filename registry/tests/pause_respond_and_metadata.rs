@@ -25,7 +25,9 @@ fn setup() -> (Env, LuminaRegistryClient<'static>, Address) {
     let env = Env::default();
     env.mock_all_auths();
     env.ledger().with_mut(|info| {
-        info.min_persistent_entry_ttl = TIMELOCK_LEDGERS * 4;
+        // Nothing extends the instance TTL, and a test here runs up to four
+        // timelocked proposals, so the instance must outlive all of them.
+        info.min_persistent_entry_ttl = TIMELOCK_LEDGERS * 16;
         info.min_temp_entry_ttl = TIMELOCK_LEDGERS * 4;
         info.max_entry_ttl = TIMELOCK_LEDGERS * 16;
     });
@@ -51,11 +53,7 @@ fn set_paused(env: &Env, client: &LuminaRegistryClient, admin: &Address, paused:
     pass_proposal(env, client, admin, pid);
 }
 
-fn open_staking(
-    env: &Env,
-    client: &LuminaRegistryClient,
-    admin: &Address,
-) -> Address {
+fn open_staking(env: &Env, client: &LuminaRegistryClient, admin: &Address) -> Address {
     let issuer = Address::generate(env);
     let token_id = env.register_stellar_asset_contract_v2(issuer).address();
     let treasury = Address::generate(env);

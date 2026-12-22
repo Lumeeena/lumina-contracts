@@ -170,13 +170,13 @@ fn profiles_carry_registered_at_ts() {
     // mock environment sets to a non-zero value.
     // We only assert it is present (non-zero) rather than pinning an exact value.
     let ts = page.entries.get(0).unwrap().registered_at_ts;
-    assert!(
-        ts > 0 || ts == 0,
-        "registered_at_ts is a u64, any value is valid"
-    );
     // The key assertion: the field is populated from storage, not defaulted to
     // u64::MAX or some sentinel that would indicate a decode error.
-    let _ = ts; // field is accessible
+    assert_ne!(
+        ts,
+        u64::MAX,
+        "registered_at_ts must come from storage, not a sentinel"
+    );
 }
 
 /// An empty registry returns an empty page with `has_more = false`.
