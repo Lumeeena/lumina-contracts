@@ -37,10 +37,11 @@ Categories, staking and governance all exist to make that list worth trusting.
 (`indexer/src/registry.ts`) turns discovery on when `REGISTRY_CONTRACT_ID` and
 `REGISTRY_READ_ACCOUNT` are set. On a timer it then:
 
-1. Calls `get_active_contracts(offset, 50)` through `simulateTransaction`. This
-   is a read-only call, so the read account needs no key and pays no fee. It
-   keeps paging until a page comes back with fewer than 50 entries, with a
-   cap of 20 pages.
+1. Calls `get_active_contracts_after(cursor, 50)` through `simulateTransaction`,
+   passing the `contract_id` of the last entry from the previous page (`None`
+   to start). This is a read-only call, so the read account needs no key and
+   pays no fee. It keeps paging until a page comes back empty, with a cap of 20
+   pages.
 2. Takes `contract_id` from each `ContractEntry`. It drops any address that is
    not a `C…` contract address, because the registry accepts any `Address` and
    one account address in the list would make the whole `getEvents` filter fail.
@@ -49,11 +50,15 @@ Categories, staking and governance all exist to make that list worth trusting.
 Deactivating a registration therefore stops the indexer from polling that
 contract. Already-indexed events stay in the database.
 
-A note on paging semantics: `offset` is a position in *registration order*,
-counting deactivated entries, not a count of active ones. A page can come back
-with fewer than `limit` entries even when more active registrations follow,
-because the page skipped over deactivated entries. The same holds for
-`get_active_profiles` and `get_active_contracts_by_category`.
+A note on paging semantics: for the offset listings (`get_active_contracts`,
+`get_active_contract_ids`, `get_active_profiles`, `get_active_contracts_by_category`
+and the `*_page` views), `offset` and `limit` both count *active* registrations.
+`offset` is the number of active entries to skip, and a page returns up to
+`limit` of the rest. Deactivated entries count toward neither value, so advancing
+`offset` by the page size reads each registration exactly once. A page shorter
+than `limit` means the list has ended. Every listing view clamps `limit` to
+100. Walkers should prefer the cursor views (`*_after`), which do not depend on a
+numeric position at all.
 
 ### What the frontend reads
 

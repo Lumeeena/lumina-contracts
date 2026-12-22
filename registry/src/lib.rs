@@ -571,6 +571,10 @@ pub const MAX_ATTESTATION_LABEL_LEN: u32 = 64;
 /// caller force unbounded storage or rendering cost onto every consumer.
 pub const MAX_NAME_LEN: u32 = 64;
 
+/// Largest page any listing view returns. A larger `limit` is clamped to this
+/// value, so a caller passing `u32::MAX` gets a full page rather than a budget trap.
+const MAX_PAGE_SIZE: u32 = 100;
+
 /// Upper bound for a registration description. The limit is intentionally high
 /// enough for a summary while still keeping storage and rendering costs bounded.
 pub const MAX_DESCRIPTION_LEN: u32 = 512;
@@ -1980,6 +1984,52 @@ impl LuminaRegistry {
         Ok(())
     }
 
+    /// Withdraw an earlier approval of a proposal. Allowed until the proposal
+    /// executes. Returns `InvalidInput` if `admin` has not approved it.
+    ///
+    /// If the revocation drops the approval weight below the threshold, the
+    /// proposal's readiness is reset, so the timelock restarts when the
+    /// threshold is reached again.
+    pub fn revoke_approval(
+        env: Env,
+        admin: Address,
+        proposal_id: u32,
+    ) -> Result<(), RegistryError> {
+        access_control::require_auth(&admin);
+        let admins = Self::admin_index(&env);
+        access_control::assert_admin(&admins, &admin)?;
+
+        let mut proposal = Self::load_proposal(&env, proposal_id)?;
+
+        if proposal.executed {
+            return Err(RegistryError::AlreadyExecuted);
+        }
+
+        let position = proposal
+            .approvals
+            .first_index_of(&admin)
+            .ok_or(RegistryError::InvalidInput)?;
+        proposal.approvals.remove(position);
+
+        let threshold: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::Threshold)
+            .unwrap_or(1);
+        let weight = Self::approval_weight(&env, &proposal.approvals);
+        if proposal.ready_at != u32::MAX && weight < threshold {
+            proposal.ready_at = u32::MAX;
+        }
+
+        env.events().publish(
+            (Symbol::new(&env, "proposal_approval_revoked"),),
+            (proposal_id, admin, weight, threshold),
+        );
+
+        Self::save_proposal(&env, &proposal);
+        Ok(())
+    }
+
     // ── Governance: execution ───────────────────────────────────────────────
 
     /// Execute a proposal that has reached threshold and passed the timelock.
@@ -2403,10 +2453,6 @@ impl LuminaRegistry {
             .instance()
             .get(&DataKey::RegistrationFee)
             .unwrap_or(0);
-        if fee > 0 {
-            let (token_id, treasury) = Self::staking_config(&env)?;
-            token::Client::new(&env, &token_id).transfer(&owner, &treasury, &fee);
-        }
 
         let entry = ContractEntry {
             contract_id: contract_id.clone(),
@@ -2459,6 +2505,13 @@ impl LuminaRegistry {
 
         Self::index_categories(&env, &contract_id, &categories);
         Self::increment_active_counts(&env, &categories);
+
+        // Transfer last (checks-effects-interactions): all state is written
+        // above. If the transfer fails, the transaction rolls those writes back.
+        if fee > 0 {
+            let (token_id, treasury) = Self::staking_config(&env)?;
+            token::Client::new(&env, &token_id).transfer(&owner, &treasury, &fee);
+        }
 
         env.events().publish(
             (Symbol::new(&env, "contract_registered"),),
@@ -2928,14 +2981,6 @@ impl LuminaRegistry {
             .get(&DataKey::Contract(contract_id.clone()))
             .ok_or(RegistryError::ContractNotFound)?;
 
-        let (token_id, _) = Self::staking_config(&env)?;
-
-        token::Client::new(&env, &token_id).transfer(
-            &staker,
-            &env.current_contract_address(),
-            &amount,
-        );
-
         Self::credit_owner_only_stake(&env, &contract_id, &entry.owner);
         let old_stake = Self::stake_of(&env, &contract_id);
         let staked = old_stake + amount;
@@ -2987,6 +3032,15 @@ impl LuminaRegistry {
                 ),
             );
         }
+
+        // Transfer last (checks-effects-interactions): balances are credited
+        // above. If the transfer fails, the transaction rolls those writes back.
+        let (token_id, _) = Self::staking_config(&env)?;
+        token::Client::new(&env, &token_id).transfer(
+            &staker,
+            &env.current_contract_address(),
+            &amount,
+        );
 
         env.events().publish(
             (Symbol::new(&env, "stake_deposited"),),
@@ -3212,25 +3266,8 @@ impl LuminaRegistry {
         limit: u32,
     ) -> Vec<ContractEntry> {
         let index = Self::category_index(&env, &category);
-        let mut result = Vec::new(&env);
-
-        let mut i = offset;
-        while i < index.len() && result.len() < limit {
-            if let Some(contract_id) = index.get(i) {
-                if let Some(entry) = env
-                    .storage()
-                    .persistent()
-                    .get::<DataKey, ContractEntry>(&DataKey::Contract(contract_id))
-                {
-                    if entry.active {
-                        result.push_back(entry);
-                    }
-                }
-            }
-            i += 1;
-        }
-
-        result
+        let (entries, _) = Self::active_offset_page(&env, &index, offset, limit);
+        entries
     }
 
     /// Count of currently active registrations in a category.
@@ -3274,6 +3311,7 @@ impl LuminaRegistry {
         offset: u32,
         limit: u32,
     ) -> Result<Vec<ContractEntry>, RegistryError> {
+        let limit = limit.min(MAX_PAGE_SIZE);
         if categories.is_empty() {
             return Err(RegistryError::NoCategories);
         }
@@ -3551,31 +3589,12 @@ impl LuminaRegistry {
     /// `get_active_contracts`, with each entry's reputation attached. Same
     /// offset/limit and active-filtering semantics.
     pub fn get_active_profiles(env: Env, offset: u32, limit: u32) -> Vec<ContractProfile> {
-        let all = Self::all_contracts(&env);
+        let (entries, _) =
+            Self::active_offset_page(&env, &Self::all_contracts(&env), offset, limit);
         let mut result = Vec::new(&env);
-
-        let mut i = offset;
-        while i < all.len() && result.len() < limit {
-            if let Some(contract_id) = all.get(i) {
-                if let Some(entry) = env
-                    .storage()
-                    .persistent()
-                    .get::<DataKey, ContractEntry>(&DataKey::Contract(contract_id.clone()))
-                {
-                    if entry.active {
-                        result.push_back(ContractProfile {
-                            reputation: Self::reputation_of(&env, &contract_id),
-                            superseded_by: Self::superseded_by_of(&env, &contract_id),
-                            metadata_uri: Self::metadata_uri_of(&env, &contract_id),
-                            registered_at_ts: Self::contract_timestamp(&env, &contract_id),
-                            entry,
-                        });
-                    }
-                }
-            }
-            i += 1;
+        for entry in entries.iter() {
+            result.push_back(Self::profile_of(&env, entry));
         }
-
         result
     }
 
@@ -3672,31 +3691,15 @@ impl LuminaRegistry {
     /// Paginated list of active registered contracts in registration order.
     ///
     /// **Deprecated:** prefer [`LuminaRegistry::get_active_contracts_after`].
-    /// `offset` indexes into the raw `AllContracts` index, so walking the whole
-    /// registry re-reads every earlier entry on each page, and a registration
-    /// inserted mid-walk shifts every later page. Retained for one release so
-    /// `lumina-backend`'s indexer keeps working; see #26.
+    /// `offset` counts active entries: it skips that many active registrations,
+    /// then returns up to `limit` more. Deactivated entries count toward neither
+    /// value. A walk re-reads everything before its position on each page, and
+    /// a registration inserted mid-walk shifts every later page. `limit` is
+    /// clamped to `MAX_PAGE_SIZE`. Retained for one release; see #26.
     pub fn get_active_contracts(env: Env, offset: u32, limit: u32) -> Vec<ContractEntry> {
-        let all = Self::all_contracts(&env);
-        let mut result = Vec::new(&env);
-
-        let mut i = offset;
-        while i < all.len() && result.len() < limit {
-            if let Some(contract_id) = all.get(i) {
-                if let Some(entry) = env
-                    .storage()
-                    .persistent()
-                    .get::<DataKey, ContractEntry>(&DataKey::Contract(contract_id))
-                {
-                    if entry.active {
-                        result.push_back(entry);
-                    }
-                }
-            }
-            i += 1;
-        }
-
-        result
+        let (entries, _) =
+            Self::active_offset_page(&env, &Self::all_contracts(&env), offset, limit);
+        entries
     }
 
     /// Cursor-based listing of active registrations, for callers walking the
@@ -3732,88 +3735,34 @@ impl LuminaRegistry {
     /// Paginated list of active contract addresses only, intended for indexers
     /// that need only the addresses without the full entries.
     pub fn get_active_contract_ids(env: Env, offset: u32, limit: u32) -> Vec<Address> {
-        let all = Self::all_contracts(&env);
-        let mut result = Vec::new(&env);
-
-        let mut i = offset;
-        while i < all.len() && result.len() < limit {
-            if let Some(contract_id) = all.get(i) {
-                if let Some(entry) = env
-                    .storage()
-                    .persistent()
-                    .get::<DataKey, ContractEntry>(&DataKey::Contract(contract_id.clone()))
-                {
-                    if entry.active {
-                        result.push_back(contract_id);
-                    }
-                }
-            }
-            i += 1;
+        let (entries, _) =
+            Self::active_offset_page(&env, &Self::all_contracts(&env), offset, limit);
+        let mut ids = Vec::new(&env);
+        for entry in entries.iter() {
+            ids.push_back(entry.contract_id);
         }
-
-        result
+        ids
     }
 
     /// Paginated list of active registered contracts with indication of whether more results exist.
     pub fn get_active_contracts_page(env: Env, offset: u32, limit: u32) -> ContractPage {
-        let all = Self::all_contracts(&env);
-        let mut entries = Vec::new(&env);
-
-        let mut i = offset;
-        while i < all.len() && entries.len() < limit {
-            if let Some(contract_id) = all.get(i) {
-                if let Some(entry) = env
-                    .storage()
-                    .persistent()
-                    .get::<DataKey, ContractEntry>(&DataKey::Contract(contract_id))
-                {
-                    if entry.active {
-                        entries.push_back(entry);
-                    }
-                }
-            }
-            i += 1;
-        }
-
-        let has_more = i < all.len();
-
+        let (entries, has_more) =
+            Self::active_offset_page(&env, &Self::all_contracts(&env), offset, limit);
         ContractPage { entries, has_more }
     }
 
     /// Paginated list of contract profiles with indication of whether more results exist.
     pub fn get_active_profiles_page(env: Env, offset: u32, limit: u32) -> ContractProfilePage {
-        let all = Self::all_contracts(&env);
-        let mut entries = Vec::new(&env);
-
-        let mut i = offset;
-        while i < all.len() && entries.len() < limit {
-            if let Some(contract_id) = all.get(i) {
-                if let Some(entry) = env
-                    .storage()
-                    .persistent()
-                    .get::<DataKey, ContractEntry>(&DataKey::Contract(contract_id.clone()))
-                {
-                    if entry.active {
-                        entries.push_back(ContractProfile {
-                            reputation: Self::reputation_of(&env, &contract_id),
-                            superseded_by: Self::superseded_by_of(&env, &contract_id),
-                            metadata_uri: Self::metadata_uri_of(&env, &contract_id),
-                            registered_at_ts: env
-                                .storage()
-                                .persistent()
-                                .get(&DataKey::ContractTimestamp(contract_id.clone()))
-                                .unwrap_or(0),
-                            entry,
-                        });
-                    }
-                }
-            }
-            i += 1;
+        let (entries, has_more) =
+            Self::active_offset_page(&env, &Self::all_contracts(&env), offset, limit);
+        let mut profiles = Vec::new(&env);
+        for entry in entries.iter() {
+            profiles.push_back(Self::profile_of(&env, entry));
         }
-
-        let has_more = i < all.len();
-
-        ContractProfilePage { entries, has_more }
+        ContractProfilePage {
+            entries: profiles,
+            has_more,
+        }
     }
 
     /// Returns active registrations ordered by staked amount descending, paginated.
@@ -3826,6 +3775,7 @@ impl LuminaRegistry {
     ///   As the registry grows, this view becomes expensive. Maintaining an index on write would invert this,
     ///   making the read cheap but imposing overhead on every stake mutation.
     pub fn get_active_contracts_by_stake(env: Env, offset: u32, limit: u32) -> ContractPage {
+        let limit = limit.min(MAX_PAGE_SIZE);
         let all = Self::all_contracts(&env);
 
         let mut active_with_stake: alloc::vec::Vec<(i128, u32, ContractEntry)> =
@@ -3870,6 +3820,7 @@ impl LuminaRegistry {
     /// ## Cost tradeoff: computed on read
     /// See `get_active_contracts_by_stake` for the tradeoffs of this approach.
     pub fn get_active_profiles_by_stake(env: Env, offset: u32, limit: u32) -> ContractProfilePage {
+        let limit = limit.min(MAX_PAGE_SIZE);
         let all = Self::all_contracts(&env);
 
         let mut active_with_stake: alloc::vec::Vec<(i128, u32, ContractProfile)> =
@@ -3928,6 +3879,7 @@ impl LuminaRegistry {
         offset: u32,
         limit: u32,
     ) -> Vec<ContractEntry> {
+        let limit = limit.min(MAX_PAGE_SIZE);
         let owned = Self::owner_index(&env, &owner);
         let mut result = Vec::new(&env);
 
@@ -5438,6 +5390,56 @@ impl LuminaRegistry {
         }
     }
 
+    /// Active `ContractEntry`s in `index` after skipping the first `offset`
+    /// active entries, up to `limit`. Also reports whether another active entry
+    /// follows the page. `offset` and `limit` both count active entries, so a
+    /// caller that advances by `limit` reads each registration exactly once.
+    /// Inactive and dead references are skipped without counting toward either.
+    fn active_offset_page(
+        env: &Env,
+        index: &Vec<Address>,
+        offset: u32,
+        limit: u32,
+    ) -> (Vec<ContractEntry>, bool) {
+        let limit = limit.min(MAX_PAGE_SIZE);
+        let mut entries = Vec::new(env);
+        let mut skipped: u32 = 0;
+        for contract_id in index.iter() {
+            let entry = match env
+                .storage()
+                .persistent()
+                .get::<DataKey, ContractEntry>(&DataKey::Contract(contract_id))
+            {
+                Some(entry) => entry,
+                None => continue,
+            };
+            if !entry.active {
+                continue;
+            }
+            if skipped < offset {
+                skipped += 1;
+                continue;
+            }
+            if entries.len() == limit {
+                return (entries, true);
+            }
+            entries.push_back(entry);
+        }
+        (entries, false)
+    }
+
+    /// Build the `ContractProfile` for an already-loaded active entry.
+    fn profile_of(env: &Env, entry: ContractEntry) -> ContractProfile {
+        let contract_id = entry.contract_id.clone();
+        ContractProfile {
+            reputation: Self::reputation_of(env, &contract_id),
+            superseded_by: Self::superseded_by_of(env, &contract_id),
+            metadata_uri: Self::metadata_uri_of(env, &contract_id),
+            registered_at_ts: Self::contract_timestamp(env, &contract_id),
+            entry,
+        }
+    }
+
     /// Active `ContractEntry`s at or after `cursor` in `index`, up to `limit`.
     fn active_page_after(
         env: &Env,
@@ -5445,6 +5447,7 @@ impl LuminaRegistry {
         cursor: &Option<Address>,
         limit: u32,
     ) -> Vec<ContractEntry> {
+        let limit = limit.min(MAX_PAGE_SIZE);
         let mut result = Vec::new(env);
         let mut i = Self::cursor_start(index, cursor);
         while i < index.len() && result.len() < limit {
@@ -5473,6 +5476,7 @@ impl LuminaRegistry {
         cursor: &Option<Address>,
         limit: u32,
     ) -> Vec<ContractEntry> {
+        let limit = limit.min(MAX_PAGE_SIZE);
         let mut result = Vec::new(env);
         let mut i = Self::cursor_start(index, cursor);
         while i < index.len() && result.len() < limit {
