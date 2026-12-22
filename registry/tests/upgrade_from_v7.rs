@@ -638,6 +638,7 @@ fn owner_can_withdraw_v7_stake() {
     let token = token::Client::new(&env, &client.get_staking_config().0);
     let funds = token.balance(&a.other_owner);
     client.deactivate(&a.other_owner, &a.gamma);
+    advance(&env, lumina_registry::UNBONDING_LEDGERS);
 
     assert_eq!(
         client.try_withdraw_stake(&a.attester, &a.gamma),
@@ -666,6 +667,7 @@ fn v7_stake_stays_separate_from_new_stake() {
     assert_eq!(client.get_registry_stats().staked_count, 1);
 
     client.deactivate(&a.other_owner, &a.gamma);
+    advance(&env, lumina_registry::UNBONDING_LEDGERS);
     assert_eq!(client.withdraw_stake(&a.owner, &a.gamma), 100);
     assert_eq!(client.withdraw_stake(&a.other_owner, &a.gamma), GAMMA_STAKE);
     assert_eq!(client.get_stake(&a.gamma), 0);
@@ -684,6 +686,7 @@ fn v7_stake_follows_ownership() {
     advance(&env, TIMELOCK_LEDGERS);
     client.execute_proposal(&a.admin, &pid);
     client.deactivate(&a.attester, &a.gamma);
+    advance(&env, lumina_registry::UNBONDING_LEDGERS);
     assert_eq!(
         client.try_withdraw_stake(&a.other_owner, &a.gamma),
         Err(Ok(RegistryError::InsufficientStake))
@@ -705,6 +708,7 @@ fn v7_stake_can_still_be_slashed() {
     advance(&env, lumina_registry::SLASH_LOCK_LEDGERS);
 
     client.deactivate(&a.other_owner, &a.gamma);
+    advance(&env, lumina_registry::UNBONDING_LEDGERS);
     assert_eq!(
         client.withdraw_stake(&a.other_owner, &a.gamma),
         GAMMA_STAKE - 200

@@ -69,6 +69,7 @@ executes. Exceptions are called out in the "Notes" column.
 | `propose_set_paused` | admin | Pause blocks writers that add surface or destroy state (`register_*`, `set_categories`, `deregister`, `stake`); everything needed to unpause keeps working. |
 | `propose_set_admin_weight` | admin | Weight of 0 rejected — remove the admin instead. |
 | `propose_set_proposal_deposit` | admin | Negative deposit rejected; zero disables. A non-zero deposit requires staking to be configured. |
+| `propose_set_proposal_rate_limit` | admin | Per-admin limit on proposals per fixed ledger window; zero disables. A non-zero limit needs a window in `1..=max_ttl`. Once set, every `propose_*` past the limit in the window returns `RegistrationRateLimited` (24). |
 
 ## Admin direct
 
@@ -116,7 +117,7 @@ proposals.
 | Entrypoint | Caller | Notes |
 | --- | --- | --- |
 | `stake` | the staker | The staker does not have to be the registration's owner. Rejected if amount ≤ 0. |
-| `withdraw_stake` | the staker | Registration must be deactivated and the post-slash lock must have elapsed. Partial withdrawals are not supported. Not blocked by the pause flag — stakers already inside must not be trapped. |
+| `withdraw_stake` | the staker | Registration must be deactivated, and both the unbonding window started by deactivation and the post-slash lock must have elapsed. Partial withdrawals are not supported. Not blocked by the pause flag — stakers already inside must not be trapped. |
 
 ## Attester
 

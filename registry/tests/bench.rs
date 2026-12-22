@@ -17,7 +17,7 @@ const REGISTRY_SIZE: u32 = 50;
 const REGISTER_CPU: u64 = 25_000_000;
 const ACTIVE_CPU: u64 = 25_000_000;
 const BY_CATEGORY_CPU: u64 = 25_000_000;
-const ACTIVE_MEM: u64 = 5_000_000;
+const ACTIVE_MEM: u64 = 5_100_000;
 
 fn register_one(env: &Env, client: &LuminaRegistryClient) {
     client.register_contract(

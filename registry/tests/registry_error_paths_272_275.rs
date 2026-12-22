@@ -5,7 +5,7 @@
 
 use lumina_registry::{
     Category, LuminaRegistry, LuminaRegistryClient, RegistryError, SLASH_LOCK_LEDGERS,
-    TIMELOCK_LEDGERS,
+    TIMELOCK_LEDGERS, UNBONDING_LEDGERS,
 };
 use soroban_sdk::{
     testutils::{Address as _, Ledger},
@@ -16,9 +16,10 @@ fn setup() -> (Env, LuminaRegistryClient<'static>, Address) {
     let env = Env::default();
     env.mock_all_auths();
     env.ledger().with_mut(|info| {
-        info.min_persistent_entry_ttl = TIMELOCK_LEDGERS * 4;
+        // Room for two proposals, the unbonding window and the slash lock.
+        info.min_persistent_entry_ttl = TIMELOCK_LEDGERS * 8;
         info.min_temp_entry_ttl = TIMELOCK_LEDGERS * 4;
-        info.max_entry_ttl = TIMELOCK_LEDGERS * 8;
+        info.max_entry_ttl = TIMELOCK_LEDGERS * 16;
     });
     let admin = Address::generate(&env);
     let registry_id = env.register(LuminaRegistry, (&admin,));
@@ -55,6 +56,7 @@ fn insufficient_stake_rejects_withdrawal_when_deactivated_owner_has_no_collatera
     let (env, client, _) = setup();
     let (owner, target) = register(&env, &client);
     client.deactivate(&owner, &target);
+    advance(&env, UNBONDING_LEDGERS);
 
     // Removing the zero-stake guard must make this exact error assertion fail.
     assert_eq!(
@@ -75,6 +77,7 @@ fn registration_active_prevents_withdrawal_until_deactivated() {
         Err(Ok(RegistryError::RegistrationActive))
     );
     client.deactivate(&owner, &target);
+    advance(&env, UNBONDING_LEDGERS);
     assert_eq!(
         client.try_withdraw_stake(&owner, &target),
         Err(Ok(RegistryError::InsufficientStake))
@@ -123,10 +126,14 @@ fn stake_locked_blocks_post_slash_withdrawal_until_lock_expires() {
     token::StellarAssetClient::new(&env, &token_id).mint(&owner, &100);
     client.stake(&owner, &target, &100);
 
+    // Deactivate and wait out the unbonding window first, so the only lock
+    // left for the withdrawal to hit is the one the slash sets.
+    client.deactivate(&owner, &target);
+    advance(&env, UNBONDING_LEDGERS);
+
     let reason = String::from_str(&env, "slash-lock regression");
     let slash = client.propose_slash(&admin, &target, &20, &reason);
     execute(&env, &client, &admin, slash);
-    client.deactivate(&owner, &target);
 
     assert_eq!(
         client.try_withdraw_stake(&owner, &target),

@@ -31,7 +31,7 @@
 
 use lumina_registry::{
     Category, DataKey, LuminaRegistry, LuminaRegistryClient, ProposalAction, RegistrationEntry,
-    RegistryError, TIMELOCK_LEDGERS,
+    RegistryError, TIMELOCK_LEDGERS, UNBONDING_LEDGERS,
 };
 use soroban_sdk::testutils::{Address as _, Ledger};
 use soroban_sdk::{contract, contractimpl, contracttype, Address, Env, String, Vec};
@@ -401,6 +401,7 @@ fn withdraw_stake_rejects_reentrant_token_cross_contract() {
     token.mint(&client.address, &500);
     client.stake(&owner, &target, &500);
     client.deactivate(&owner, &target);
+    advance_ledger(&env, UNBONDING_LEDGERS);
 
     token.set_attack(&AttackConfig {
         registry: client.address.clone(),
@@ -427,6 +428,7 @@ fn withdraw_stake_holds_guard_and_rejects_same_and_cross_entrypoint_reentry() {
     token.mint(&owner, &1_000);
     client.stake(&owner, &target, &500);
     client.deactivate(&owner, &target);
+    advance_ledger(&env, UNBONDING_LEDGERS);
 
     // Same-entrypoint reentry: withdraw_stake -> transfer -> withdraw_stake.
     token.set_attack(&AttackConfig {
@@ -447,6 +449,7 @@ fn withdraw_stake_holds_guard_and_rejects_same_and_cross_entrypoint_reentry() {
     token.mint(&owner2, &600);
     client.stake(&owner2, &target2, &400);
     client.deactivate(&owner2, &target2);
+    advance_ledger(&env, UNBONDING_LEDGERS);
 
     token.set_attack(&AttackConfig {
         registry: client.address.clone(),
@@ -623,9 +626,10 @@ fn execute_proposal_slash_rejects_reentry_on_balance_and_transfer() {
     let (owner, target) = register_sample(&env, &client);
     token.mint(&owner, &1_000);
     client.stake(&owner, &target, &1_000);
-    // Deactivate so a reentrant `withdraw_stake` would otherwise be eligible
-    // before the slash writes the lock window.
+    // Deactivate and unbond so a reentrant `withdraw_stake` would otherwise be
+    // eligible before the slash writes the lock window.
     client.deactivate(&owner, &target);
+    advance_ledger(&env, UNBONDING_LEDGERS);
 
     // Reentry during `Slash`'s `token.balance()` solvency check.
     let pid_balance =
