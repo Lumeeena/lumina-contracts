@@ -92,9 +92,16 @@
 //! host frame rollback clears it on any trap or panic.
 
 use soroban_sdk::{
-    contract, contracterror, contractimpl, contracttype, token, Address, BytesN, Env, IntoVal, Map,
-    String, Symbol, TryFromVal, Val, Vec,
+    contract, contracterror, contractimpl, contractmeta, contracttype, token, Address, BytesN, Env,
+    IntoVal, Map, String, Symbol, TryFromVal, Val, Vec,
 };
+
+contractmeta!(key = "name", val = "Lumina Registry");
+contractmeta!(key = "version", val = "9");
+contractmeta!(
+    key = "description",
+    val = "On-chain registry for Lumina contracts"
+);
 
 extern crate alloc;
 
@@ -106,7 +113,7 @@ mod access_control;
 ///
 /// Bump this in the same commit as any change to the exported interface or to
 /// the storage shapes below.
-pub const CONTRACT_VERSION: u32 = 8;
+pub const CONTRACT_VERSION: u32 = 9;
 
 /// Maximum number of addresses stored per chunk in the global registration index.
 /// Chunks live in persistent storage to avoid the instance-storage ceiling that
@@ -3079,6 +3086,11 @@ impl LuminaRegistry {
 
     /// Post collateral against a registration.
     ///
+    /// This entrypoint is blocked while the global pause flag is set and returns
+    /// [`RegistryError::Paused`]. Governance and withdrawal remain available so
+    /// existing stakers are not trapped. Reads and stake withdrawal stay open;
+    /// pause policy is governed by the `Paused` instance flag.
+    ///
     /// Guarded by [`ReentrancyGuard`] because depositing collateral calls out to
     /// the configured stake token contract. Complements, does not replace, CEI
     /// ordering.
@@ -3243,20 +3255,32 @@ impl LuminaRegistry {
             env.storage()
                 .persistent()
                 .remove(&DataKey::Stakers(contract_id.clone()));
+
+            // A staked registration is counted once, only while its aggregate
+            // stake is non-zero. Do not decrement when another staker remains.
+            let staked_count: u32 = env
+                .storage()
+                .instance()
+                .get(&DataKey::StakedCount)
+                .unwrap_or(0);
+            if staked_count > 0 {
+                env.storage()
+                    .instance()
+                    .set(&DataKey::StakedCount, &(staked_count - 1));
+            }
         } else {
             Self::set_stake(&env, &contract_id, remaining);
-        }
 
-        // Decrement staked contract count
-        let staked_count: u32 = env
-            .storage()
-            .instance()
-            .get(&DataKey::StakedCount)
-            .unwrap_or(0);
-        if staked_count > 0 {
+            let stakers = Self::stakers_of(&env, &contract_id);
+            let mut remaining_stakers = Vec::new(&env);
+            for existing_staker in stakers.iter() {
+                if existing_staker != staker {
+                    remaining_stakers.push_back(existing_staker);
+                }
+            }
             env.storage()
-                .instance()
-                .set(&DataKey::StakedCount, &(staked_count - 1));
+                .persistent()
+                .set(&DataKey::Stakers(contract_id.clone()), &remaining_stakers);
         }
 
         let total_staked: i128 = env
@@ -3300,6 +3324,20 @@ impl LuminaRegistry {
     /// Which build of the registry is live at this address.
     pub fn get_version(_env: Env) -> u32 {
         CONTRACT_VERSION
+    }
+
+    /// Return the interface version offered by this deployment.
+    ///
+    /// This is an explicit feature-probe entrypoint for integrators. It mirrors
+    /// [`LuminaRegistry::get_version`] so consumers can discover interface
+    /// capabilities without decoding deployment metadata.
+    pub fn get_interface_version(_env: Env) -> u32 {
+        CONTRACT_VERSION
+    }
+
+    /// Whether this deployment supports at least `interface_version`.
+    pub fn supports_interface(_env: Env, interface_version: u32) -> bool {
+        CONTRACT_VERSION >= interface_version
     }
 
     /// The first admin address.

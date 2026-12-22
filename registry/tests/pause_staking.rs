@@ -21,8 +21,8 @@ use soroban_sdk::testutils::{Address as _, Ledger};
 use soroban_sdk::{token, Address, Env, String, Vec};
 
 use lumina_registry::{
-    Category, LuminaRegistry, LuminaRegistryClient, RegistryError, TIMELOCK_LEDGERS,
-    UNBONDING_LEDGERS,
+    Category, LuminaRegistry, LuminaRegistryClient, RegistryError, CONTRACT_VERSION,
+    TIMELOCK_LEDGERS, UNBONDING_LEDGERS,
 };
 
 fn setup() -> (Env, LuminaRegistryClient<'static>, Address) {
@@ -38,6 +38,14 @@ fn setup() -> (Env, LuminaRegistryClient<'static>, Address) {
     let contract_id = env.register(LuminaRegistry, (&admin,));
     let client = LuminaRegistryClient::new(&env, &contract_id);
     (env, client, admin)
+}
+
+#[test]
+fn interface_probe_reports_supported_version() {
+    let (_env, client, _admin) = setup();
+    assert_eq!(client.get_interface_version(), CONTRACT_VERSION);
+    assert!(client.supports_interface(&CONTRACT_VERSION));
+    assert!(!client.supports_interface(&(CONTRACT_VERSION + 1)));
 }
 
 fn advance_ledger(env: &Env, n: u32) {
@@ -100,6 +108,29 @@ fn stake_is_refused_while_paused() {
     assert_eq!(client.get_stake(&target), 0);
     // No tokens moved either.
     assert_eq!(token::Client::new(&env, &token_id).balance(&owner), 1_000);
+}
+
+// ─── Withdrawal keeps aggregate staking count correct ───────────────────────
+
+#[test]
+fn withdrawal_does_not_decrement_staked_count_with_other_stakers() {
+    let (env, client, admin) = setup();
+    let (token_id, _treasury) = open_staking(&env, &client, &admin);
+    let (owner, target) = register(&env, &client);
+    let other = Address::generate(&env);
+    token::StellarAssetClient::new(&env, &token_id).mint(&owner, &1_000);
+    token::StellarAssetClient::new(&env, &token_id).mint(&other, &1_000);
+
+    client.stake(&owner, &target, &300);
+    client.stake(&other, &target, &500);
+    assert_eq!(client.get_registry_stats().staked_count, 1);
+
+    client.deactivate(&owner, &target);
+    advance_ledger(&env, UNBONDING_LEDGERS);
+    assert_eq!(client.withdraw_stake(&owner, &target), 300);
+
+    assert_eq!(client.get_stake(&target), 500);
+    assert_eq!(client.get_registry_stats().staked_count, 1);
 }
 
 // ─── Withdrawal keeps working while paused ───────────────────────────────────
