@@ -4137,6 +4137,24 @@ impl LuminaRegistry {
         );
     }
 
+    fn superseded_by_of(env: &Env, contract_id: &Address) -> Option<Address> {
+        let key = DataKey::SupersededBy(contract_id.clone());
+        let value = env.storage().persistent().get::<DataKey, Address>(&key);
+        if value.is_some() {
+            Self::extend_persistent_ttl(env, &key);
+        }
+        value
+    }
+
+    fn metadata_uri_of(env: &Env, contract_id: &Address) -> Option<String> {
+        let key = DataKey::MetadataUri(contract_id.clone());
+        let value = env.storage().persistent().get::<DataKey, String>(&key);
+        if value.is_some() {
+            Self::extend_persistent_ttl(env, &key);
+        }
+        value
+    }
+
     /// Write the verified flag and extend its TTL, so a registration that
     /// governance verifies and nobody reads is not archived.
     fn set_verified(env: &Env, contract_id: &Address, verified: bool) {
@@ -4466,6 +4484,14 @@ impl LuminaRegistry {
             .instance()
             .get(&DataKey::ProposalData(proposal_id))
             .ok_or(RegistryError::ProposalNotFound)?;
+
+        let executor = Symbol::new(env, "executor");
+        if !stored.contains_key(executor.clone()) {
+            stored.set(executor, Val::VOID.into());
+        }
+
+        Proposal::try_from_val(env, stored.as_val()).map_err(|_| RegistryError::ProposalNotFound)
+    }
 
     fn save_proposal(env: &Env, proposal: &Proposal) {
         env.storage()
