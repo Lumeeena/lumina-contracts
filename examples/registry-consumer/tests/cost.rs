@@ -145,9 +145,11 @@ fn measure<T>(f: &Fixture, call: impl FnOnce(&Env, &Address) -> T) -> (Cost, T) 
         Cost {
             instructions: resources.instructions,
             memory_bytes: resources.mem_bytes,
-            read_entries: resources.read_entries,
+            // SDK 30 splits reads into disk and in-memory entries; the total
+            // is what this test measured before.
+            read_entries: resources.disk_read_entries + resources.memory_read_entries,
             write_entries: resources.write_entries,
-            read_bytes: resources.read_bytes,
+            read_bytes: resources.disk_read_bytes,
             write_bytes: resources.write_bytes,
         },
         value,
