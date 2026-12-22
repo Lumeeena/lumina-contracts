@@ -14,7 +14,7 @@
 //! Issue #71: Assert every documented event is actually emitted.
 
 use soroban_sdk::testutils::{Address as _, Events, Ledger};
-use soroban_sdk::{token, Address, Env, Symbol, TryFromVal, Vec};
+use soroban_sdk::{token, Address, Env, IntoVal, Symbol, TryFromVal, Vec};
 
 use lumina_registry::{Category, LuminaRegistry, LuminaRegistryClient};
 
@@ -642,4 +642,35 @@ fn proposal_deposit_forfeited_event_payload() {
         found,
         "expected proposal_deposit_forfeited payload (proposal_id, treasury, amount)"
     );
+}
+
+// ─── attestation_revoked ───────────────────────────────────────────────────
+// Consumer: Indexer, attestation history
+
+#[test]
+fn attestation_revoked_event_payload_is_asserted() {
+    let (env, client, _admin) = setup();
+    let (_owner, target) = register_sample(&env, &client);
+    let attester = Address::generate(&env);
+
+    client.attest(
+        &attester,
+        &target,
+        &soroban_sdk::String::from_str(&env, "audited"),
+    );
+    let remaining = client.revoke_attestation(&attester, &target);
+    assert_eq!(remaining, 0);
+
+    let event = env
+        .events()
+        .all()
+        .last()
+        .expect("attestation_revoked event must be emitted");
+    assert_eq!(event.0, client.address);
+    assert!(event.1.iter().any(|value| {
+        Symbol::try_from_val(&env, &value.clone()) == Ok(Symbol::new(&env, "attestation_revoked"))
+    }));
+
+    let payload: (Address, u32) = event.2.into_val(&env);
+    assert_eq!(payload, (attester, 0));
 }
