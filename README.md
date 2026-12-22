@@ -169,7 +169,6 @@ Registrations are also manageable after the fact:
 | `accept_ownership(new_owner, contract_id)` | the pending owner only |
 | `cancel_ownership_transfer(owner, contract_id)` | the registered owner only |
 | `get_pending_owner(contract_id)` | anyone |
-| `transfer_ownership(caller, contract_id, new_owner)` | the admin only — one-step recovery for a lost owner key |
 | `deactivate(caller, contract_id)` | the current owner or the admin |
 | `deregister(owner, contract_id)` | the registered owner only — entry must be deactivated and fully unstaked |
 | `renew(owner, contract_id)` | the registered owner only — see [Registration expiry and renewal](#registration-expiry-and-renewal) |
@@ -253,8 +252,8 @@ A manager may:
 - `deactivate(manager, contract_id)`
 
 A manager may **not** transfer ownership or withdraw stake — the two actions
-that move value. Those remain owner-only (or admin, for `transfer_ownership`
-and `deactivate`). Revocation via `clear_manager` is immediate: the next call
+that move value. Those remain owner-only. An admin can reassign a registration
+only through governance (`propose_admin_transfer`). Revocation via `clear_manager` is immediate: the next call
 from the former manager fails with `Unauthorized`.
 
 ### Batched governance actions
@@ -380,6 +379,8 @@ was typed into a form:
 | `propose_set_allowlist_enabled(proposer, enabled)` | an admin — same |
 | `propose_set_allowlisted(proposer, owner, allowed)` | an admin — same |
 | `propose_set_rate_limit(proposer, limit, window_ledgers)` | an admin — same; zero limit disables it |
+| `propose_admin_transfer(proposer, contract_id, new_owner)` | an admin — same; reassigns a registration without its owner, e.g. after a lost key |
+| `propose_migrate_category(proposer, from, to)` | an admin — same; remaps every registration from one category to another |
 | `get_reputation(contract_id)` | anyone — stake, verified, lifetime slashed, lock expiry |
 | `get_contract_profile(contract_id)` | anyone — the entry and its reputation in one call |
 | `get_active_profiles(offset, limit)` | anyone — `get_active_contracts` with reputation attached |

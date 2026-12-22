@@ -348,11 +348,16 @@ fn attestation_added_event_payload() {
 fn admin_removed_event_payload() {
     let (env, client, admin) = setup();
     let new_admin = Address::generate(&env);
+    // Removing an admin must leave at least `MIN_ADMINS` (2) behind, so the
+    // set needs three members before one can be removed.
+    let other_admin = Address::generate(&env);
 
-    let add_pid = client.propose_add_admin(&admin, &new_admin);
-    client.approve_proposal(&admin, &add_pid);
-    advance_ledger(&env, lumina_registry::TIMELOCK_LEDGERS);
-    client.execute_proposal(&admin, &add_pid);
+    for added in [&other_admin, &new_admin] {
+        let add_pid = client.propose_add_admin(&admin, added);
+        client.approve_proposal(&admin, &add_pid);
+        advance_ledger(&env, lumina_registry::TIMELOCK_LEDGERS);
+        client.execute_proposal(&admin, &add_pid);
+    }
 
     let remove_pid = client.propose_remove_admin(&admin, &new_admin);
     client.approve_proposal(&admin, &remove_pid);

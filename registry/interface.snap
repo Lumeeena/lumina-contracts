@@ -52,11 +52,13 @@ fn initialize(admins: Vec<Address>, threshold: U32) -> Result<(), RegistryError>
 fn is_registered(contract_id: Address) -> Bool
 fn is_verified(contract_id: Address) -> Bool
 fn propose_add_admin(proposer: Address, new_admin: Address) -> Result<U32, RegistryError>
+fn propose_admin_transfer(proposer: Address, contract_id: Address, new_owner: Address) -> Result<U32, RegistryError>
 fn propose_batch(proposer: Address, actions: Vec<ProposalAction>) -> Result<U32, RegistryError>
 fn propose_change_threshold(proposer: Address, new_threshold: U32) -> Result<U32, RegistryError>
 fn propose_configure_minimum_stake(proposer: Address, minimum: I128) -> Result<U32, RegistryError>
 fn propose_configure_staking(proposer: Address, token: Address, treasury: Address) -> Result<U32, RegistryError>
 fn propose_deactivate(proposer: Address, contract_id: Address) -> Result<U32, RegistryError>
+fn propose_migrate_category(proposer: Address, from: Category, to: Category) -> Result<U32, RegistryError>
 fn propose_ownership_transfer(owner: Address, contract_id: Address, new_owner: Address) -> Result<(), RegistryError>
 fn propose_remove_admin(proposer: Address, admin_to_remove: Address) -> Result<U32, RegistryError>
 fn propose_set_admin_weight(proposer: Address, admin: Address, weight: U32) -> Result<U32, RegistryError>
@@ -82,7 +84,6 @@ fn set_categories(owner: Address, contract_id: Address, categories: Vec<Category
 fn set_superseded_by(owner: Address, contract_id: Address, replacement: Address) -> Result<(), RegistryError>
 fn set_tags(owner: Address, contract_id: Address, tags: Vec<String>) -> Result<(), RegistryError>
 fn stake(staker: Address, contract_id: Address, amount: I128) -> Result<(), RegistryError>
-fn transfer_ownership(caller: Address, contract_id: Address, new_owner: Address) -> Result<(), RegistryError>
 fn update_metadata(owner: Address, contract_id: Address, name: String, description: String) -> Result<(), RegistryError>
 fn update_metadata_uri(owner: Address, contract_id: Address, uri: Option<String>) -> Result<(), RegistryError>
 fn withdraw_stake(staker: Address, contract_id: Address) -> Result<I128, RegistryError>

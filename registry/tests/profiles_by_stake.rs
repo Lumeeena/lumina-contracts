@@ -11,9 +11,7 @@
 use soroban_sdk::testutils::{Address as _, Ledger};
 use soroban_sdk::{token, Address, Env, String, Vec};
 
-use lumina_registry::{
-    Category, LuminaRegistry, LuminaRegistryClient, TIMELOCK_LEDGERS,
-};
+use lumina_registry::{Category, LuminaRegistry, LuminaRegistryClient, TIMELOCK_LEDGERS};
 
 fn setup() -> (Env, LuminaRegistryClient<'static>, Address) {
     let env = Env::default();
@@ -161,7 +159,14 @@ fn paging_covers_all_profiles() {
 
     for i in 0..5 {
         let (owner, target) = register(&env, &client);
-        stake(&env, &client, &token_id, &owner, &target, (i as i128 + 1) * 10);
+        stake(
+            &env,
+            &client,
+            &token_id,
+            &owner,
+            &target,
+            (i as i128 + 1) * 10,
+        );
     }
 
     let mut seen = 0u32;

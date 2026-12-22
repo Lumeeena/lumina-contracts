@@ -71,11 +71,7 @@ fn cursor_walk_covers_category_entries_in_order() {
     let mut seen = Vec::new(&env);
     let mut cursor = None;
     loop {
-        let page = client.get_contracts_by_category_after(
-            &Category::Infrastructure,
-            &cursor,
-            &2,
-        );
+        let page = client.get_contracts_by_category_after(&Category::Infrastructure, &cursor, &2);
         if page.is_empty() {
             break;
         }

@@ -670,7 +670,11 @@ fn v7_stake_follows_ownership() {
     let (env, a) = load_v7();
     let client = upgrade(&env, &a);
 
-    client.transfer_ownership(&a.admin, &a.gamma, &a.attester);
+    let pid = client.propose_admin_transfer(&a.admin, &a.gamma, &a.attester);
+    client.approve_proposal(&a.admin, &pid);
+    client.approve_proposal(&a.second_admin, &pid);
+    advance(&env, TIMELOCK_LEDGERS);
+    client.execute_proposal(&a.admin, &pid);
     client.deactivate(&a.attester, &a.gamma);
     assert_eq!(
         client.try_withdraw_stake(&a.other_owner, &a.gamma),

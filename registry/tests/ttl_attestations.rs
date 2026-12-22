@@ -7,7 +7,7 @@
 
 use lumina_registry::{Category, DataKey, LuminaRegistry, LuminaRegistryClient, TIMELOCK_LEDGERS};
 use soroban_sdk::{
-    testutils::{Address as _, Ledger},
+    testutils::{storage::Persistent as _, Address as _, Ledger},
     Address, Env, String, Vec,
 };
 

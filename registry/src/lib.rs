@@ -77,7 +77,8 @@
 //! registry. Because statement ordering is implicit and easy to undo
 //! accidentally during a refactor, every entrypoint that calls out to an
 //! external token contract (`execute_proposal`, `register_contract`,
-//! `register_contracts`, `stake`, and `withdraw_stake`) also acquires an
+//! `register_contracts`, `stake`, `withdraw_stake`, and
+//! `forfeit_stale_proposal_deposit`) also acquires an
 //! explicit contract-wide [`ReentrancyGuard`] backed by temporary storage
 //! (`DataKey::ReentrancyLock`).
 //!
@@ -644,6 +645,9 @@ pub struct ContractConfig {
 pub enum ProposalAction {
     /// Deactivate the given contract on behalf of the registry (admin action).
     Deactivate(Address),
+    /// Reassign `(contract_id, new_owner)` without the owner's signature: the
+    /// admin recovery path for a lost owner key. See `propose_admin_transfer`.
+    AdminTransfer(Address, Address),
     /// Upgrade the contract wasm to the given hash.
     Upgrade(BytesN<32>),
     /// Add a new address to the admin set.
@@ -674,11 +678,11 @@ pub enum ProposalAction {
     MigrateCategory(Category, Category),
     /// Enable or disable the global pause for the registry.
     SetPaused(bool),
+    /// Set the deposit required to open a new proposal; zero disables it.
+    SetProposalDeposit(i128),
     /// Set the voting weight of `admin` to `weight` (0 is not allowed —
     /// remove the admin instead). See `propose_set_admin_weight` (#247).
     SetAdminWeight(Address, u32),
-    /// Set the deposit required to open a new proposal; zero disables it.
-    SetProposalDeposit(i128),
     /// Execute actions in order in one transaction, reverting all on failure.
     /// Contains 1..=[`MAX_BATCH_ACTIONS`] actions; nested batches are forbidden.
     Batch(Vec<ProposalAction>),
@@ -850,7 +854,7 @@ pub const ALLOWLISTED_TTL_EXTEND_TO: u32 = LONG_LIVED_TTL_EXTEND_TO;
 /// | `MetadataUri(Address)` | persistent | `String`, off-chain metadata URI | max on writes and reads; removed by clearing the URI, kept after `deregister` |
 /// | `MigrationCursor` | unused | declared, never read or written | |
 /// | `ReentrancyLock` | temporary | `bool`, external call in progress | set and removed within one invocation |
-/// | `Admin` | instance | `Address`, legacy single admin | instance; written by `__constructor`, read by `get_admin` and `transfer_ownership` |
+/// | `Admin` | instance | `Address`, legacy single admin | instance; written by `__constructor`, read by `get_admin` only; grants no authority (#436) |
 ///
 /// The indexes (`OwnerContracts`, `AllContractsPage`, `ByCategory`) name
 /// `Contract` entries, so a removed or archived entry leaves a dead reference
@@ -1100,6 +1104,26 @@ impl LuminaRegistry {
 
     // ── Initialization ──────────────────────────────────────────────────────
 
+    /// Set the admin set and threshold of a registry that has none.
+    ///
+    /// New deployments do not need this: `__constructor` already sets one
+    /// bootstrap admin with a threshold of 1, so calling it on them returns
+    /// `AlreadyInitialized`. It remains for instances deployed before the
+    /// constructor existed. Whoever calls first chooses the admins.
+    ///
+    /// Also sets the proposal and registration counters to zero. Emits no
+    /// event. Later changes go through governance proposals.
+    ///
+    /// - `admins`: at least two distinct addresses. Each must authorize the call.
+    /// - `threshold`: approvals a proposal needs, from 1 to the number of admins.
+    ///
+    /// Returns nothing on success. Errors, in the order checked:
+    /// - `AlreadyInitialized`: an admin set is already stored.
+    /// - `AdminSetTooSmall`: fewer than two admins.
+    /// - `InvalidThreshold`: `threshold` is zero or above the number of admins.
+    ///
+    /// A missing authorization or a repeated admin aborts the call instead of
+    /// returning one of these errors.
     pub fn initialize(env: Env, admins: Vec<Address>, threshold: u32) -> Result<(), RegistryError> {
         if env.storage().instance().has(&DataKey::Admins) {
             return Err(RegistryError::AlreadyInitialized);
@@ -1201,6 +1225,47 @@ impl LuminaRegistry {
                 proposer,
                 Symbol::new(&env, "deactivate"),
                 contract_id,
+            ),
+        );
+
+        Ok(proposal_id)
+    }
+
+    /// Propose reassigning a registration to `new_owner` without the owner's
+    /// signature. This is the recovery path for a lost owner key, and like
+    /// every other action on someone else's registration it goes through
+    /// approval and the timelock. Owners use `propose_ownership_transfer`.
+    pub fn propose_admin_transfer(
+        env: Env,
+        proposer: Address,
+        contract_id: Address,
+        new_owner: Address,
+    ) -> Result<u32, RegistryError> {
+        access_control::require_auth(&proposer);
+        let admins = Self::admin_index(&env);
+        access_control::assert_admin(&admins, &proposer)?;
+
+        if !env
+            .storage()
+            .persistent()
+            .has(&DataKey::Contract(contract_id.clone()))
+        {
+            return Err(RegistryError::ContractNotFound);
+        }
+
+        let proposal_id = Self::create_proposal(
+            &env,
+            proposer.clone(),
+            ProposalAction::AdminTransfer(contract_id.clone(), new_owner.clone()),
+        )?;
+
+        env.events().publish(
+            (Symbol::new(&env, "proposal_proposed"),),
+            (
+                proposal_id,
+                proposer,
+                Symbol::new(&env, "admin_transfer"),
+                (contract_id, new_owner),
             ),
         );
 
@@ -1459,6 +1524,37 @@ impl LuminaRegistry {
                 proposer,
                 Symbol::new(&env, "set_verified"),
                 contract_id,
+            ),
+        );
+
+        Ok(proposal_id)
+    }
+
+    /// Propose remapping every registration in category `from` to `to`.
+    /// Executes as `ProposalAction::MigrateCategory` once the timelock passes.
+    pub fn propose_migrate_category(
+        env: Env,
+        proposer: Address,
+        from: Category,
+        to: Category,
+    ) -> Result<u32, RegistryError> {
+        access_control::require_auth(&proposer);
+        let admins = Self::admin_index(&env);
+        access_control::assert_admin(&admins, &proposer)?;
+
+        let proposal_id = Self::create_proposal(
+            &env,
+            proposer.clone(),
+            ProposalAction::MigrateCategory(from, to),
+        )?;
+
+        env.events().publish(
+            (Symbol::new(&env, "proposal_proposed"),),
+            (
+                proposal_id,
+                proposer,
+                Symbol::new(&env, "migrate_category"),
+                (from, to),
             ),
         );
 
@@ -2002,6 +2098,13 @@ impl LuminaRegistry {
     /// Deactivate a contract you own *immediately* — no proposal needed because
     /// you are the registered owner.  An admin deactivating *another* owner's
     /// contract must go through `propose_deactivate`.
+    ///
+    /// Pause behaviour (#473): deliberately exempt from the pause. Like
+    /// `withdraw_stake`, deactivation is the safe direction — an owner who
+    /// wants out during an incident should be able to take their registration
+    /// out of discovery immediately rather than wait for an unpause. It only
+    /// clears the `active` flag and adjusts the active-count counter
+    /// downward, so it cannot be used to add registry surface mid-incident.
     pub fn deactivate(
         env: Env,
         caller: Address,
@@ -2070,8 +2173,26 @@ impl LuminaRegistry {
     /// removal covers every path the contract itself controls, while pruning
     /// covers the one path it does not — the ledger garbage-collecting an
     /// entry out from under an index that still names it.
+    ///
+    /// Pause behaviour (#474): **blocked** while the registry is paused.
+    /// Unlike `deactivate`, deregistration deletes state and rewrites three
+    /// indexes, which could destroy evidence an incident investigation under a
+    /// pause exists to protect. The preconditions (deactivated, unstaked) mean
+    /// an honest owner loses nothing by waiting: the entry cannot lapse
+    /// mid-pause because `renew` is exempt, and stake is withdrawable because
+    /// `withdraw_stake` is exempt. Deletion is the only thing that must wait.
     pub fn deregister(env: Env, owner: Address, contract_id: Address) -> Result<(), RegistryError> {
         access_control::require_auth(&owner);
+
+        // Pause guard: reject state-destroying writes when paused (#474).
+        if env
+            .storage()
+            .instance()
+            .get(&DataKey::Paused)
+            .unwrap_or(false)
+        {
+            return Err(RegistryError::Paused);
+        }
 
         let entry: ContractEntry = env
             .storage()
@@ -2970,7 +3091,8 @@ impl LuminaRegistry {
         );
 
         Self::set_stake_of_staker(&env, &contract_id, &staker, 0);
-        let remaining = Self::stake_of(&env, &contract_id) - staked;
+        let total_before = Self::stake_of(&env, &contract_id);
+        let remaining = total_before - staked;
         Self::set_stake(&env, &contract_id, remaining);
         if remaining == 0 {
             env.storage()
@@ -3004,12 +3126,14 @@ impl LuminaRegistry {
             .instance()
             .get(&DataKey::MinimumStake)
             .unwrap_or(0);
-        if minimum > 0 && staked >= minimum {
+        // Compare the registration's total, not this staker's share: other
+        // stakers can keep it at or over the minimum (#429).
+        if minimum > 0 && total_before >= minimum && remaining < minimum {
             env.events().publish(
                 (Symbol::new(&env, "stake_crossed_minimum"),),
                 (
                     contract_id.clone(),
-                    0i128,
+                    remaining,
                     minimum,
                     Symbol::new(&env, "below"),
                 ),
@@ -3238,6 +3362,19 @@ impl LuminaRegistry {
         Self::staking_config(&env)
     }
 
+    /// The fee for one registration, in the stake token's smallest unit.
+    ///
+    /// Zero, the default, means registration is free. The value is changed only
+    /// by executing a `propose_set_registration_fee` proposal.
+    ///
+    /// While it is above zero, `register_contract` transfers the fee from the
+    /// owner to the treasury, and `register_contracts` transfers it once per
+    /// entry. `deregister` does not refund it. `get_staking_config` returns the
+    /// token and the treasury. If they are not configured, registering with a
+    /// fee set fails with `StakingNotConfigured`.
+    ///
+    /// Takes no arguments, needs no authorization and returns no errors. An
+    /// uninitialized registry also answers zero.
     pub fn get_registration_fee(env: Env) -> i128 {
         env.storage()
             .instance()
@@ -3256,7 +3393,10 @@ impl LuminaRegistry {
     ///
     /// - `stake` lifts a registration's total to the minimum or over (`above`);
     /// - a slash takes that total from the minimum or over to under it (`below`);
-    /// - `withdraw_stake` returns at least the minimum to one staker (`below`).
+    /// - `withdraw_stake` takes that total from the minimum or over to under
+    ///   it (`below`).
+    ///
+    /// The payload carries the registration's total after the change.
     ///
     /// Changing the minimum does not emit it for existing registrations.
     ///
@@ -3779,6 +3919,14 @@ impl LuminaRegistry {
 
     /// Renew a registration, adding EXPIRY_LEDGERS to its expiration.
     /// Only the registered owner can call this.
+    ///
+    /// Pause behaviour (#469): deliberately exempt from the pause. Renewal
+    /// pays no fee and mints no new state — it only moves the existing
+    /// registration's expiry forward — so a long pause must not be able to
+    /// let an honest, current registration lapse. The pause gates writes
+    /// that create new registry surface (registration, category edits);
+    /// keeping `renew` open keeps the "no owner is trapped by the pause"
+    /// guarantee already established for `withdraw_stake`.
     pub fn renew(env: Env, owner: Address, contract_id: Address) -> Result<(), RegistryError> {
         access_control::require_auth(&owner);
 
@@ -3822,10 +3970,10 @@ impl LuminaRegistry {
     /// Only the current registered owner can call this. `owner` must authorize
     /// the call; the host will panic if authorization is absent.
     ///
-    /// **No format validation is performed.** Unlike `register_contract`, this
-    /// entrypoint does not check that `name` or `description` are non-empty or
-    /// within any length limit. Callers are responsible for supplying
-    /// well-formed values.
+    /// The new values are validated exactly as `register_contract` validates
+    /// them (#430): `name` must be non-empty, not entirely whitespace and at
+    /// most [`MAX_NAME_LEN`] bytes, and `description` at most
+    /// [`MAX_DESCRIPTION_LEN`] bytes. Nothing is written when either fails.
     ///
     /// # Arguments
     ///
@@ -3847,6 +3995,7 @@ impl LuminaRegistry {
     /// |-------|-----------|
     /// | [`RegistryError::ContractNotFound`] | No registration exists for `contract_id`. |
     /// | [`RegistryError::NotOwner`] | `owner` is not the address recorded on the registration. |
+    /// | [`RegistryError::InvalidMetadata`] | `name` is empty, blank or longer than [`MAX_NAME_LEN`], or `description` is longer than [`MAX_DESCRIPTION_LEN`]. |
     pub fn update_metadata(
         env: Env,
         owner: Address,
@@ -3875,6 +4024,11 @@ impl LuminaRegistry {
             .ok_or(RegistryError::ContractNotFound)?;
 
         access_control::assert_owner(&owner, &entry.owner)?;
+
+        // Hold an update to the same rules as registration, so an owner cannot
+        // register with a valid name and then replace it with one that
+        // `register_contract` would have refused (#430).
+        Self::validate_contract_metadata(&name, &description)?;
 
         entry.name = name.clone();
         entry.description = description;
@@ -3913,6 +4067,15 @@ impl LuminaRegistry {
         uri: Option<String>,
     ) -> Result<(), RegistryError> {
         access_control::require_auth(&owner);
+        // Pause guard: reject writes when paused.
+        if env
+            .storage()
+            .instance()
+            .get(&DataKey::Paused)
+            .unwrap_or(false)
+        {
+            return Err(RegistryError::Paused);
+        }
 
         let entry: ContractEntry = env
             .storage()
@@ -4032,24 +4195,6 @@ impl LuminaRegistry {
             .persistent()
             .get(&DataKey::PendingOwner(contract_id))
     }
-
-    /// Admin-only, one-step reassignment for recovering a registration whose
-    /// owner key is lost. Owners use `propose_ownership_transfer`.
-    pub fn transfer_ownership(
-        env: Env,
-        caller: Address,
-        contract_id: Address,
-        new_owner: Address,
-    ) -> Result<(), RegistryError> {
-        access_control::require_auth(&caller);
-
-        let entry = Self::get_contract(env.clone(), contract_id)?;
-        access_control::assert_transfer_admin(&env, &caller)?;
-
-        Self::move_ownership(&env, entry, new_owner);
-
-        Ok(())
-    }
 }
 
 // ─── Internal helpers ──────────────────────────────────────────────────────
@@ -4117,6 +4262,24 @@ impl LuminaRegistry {
             CATEGORIES_TTL_THRESHOLD,
             CATEGORIES_TTL_EXTEND_TO,
         );
+    }
+
+    fn superseded_by_of(env: &Env, contract_id: &Address) -> Option<Address> {
+        let key = DataKey::SupersededBy(contract_id.clone());
+        let value = env.storage().persistent().get::<DataKey, Address>(&key);
+        if value.is_some() {
+            Self::extend_persistent_ttl(env, &key);
+        }
+        value
+    }
+
+    fn metadata_uri_of(env: &Env, contract_id: &Address) -> Option<String> {
+        let key = DataKey::MetadataUri(contract_id.clone());
+        let value = env.storage().persistent().get::<DataKey, String>(&key);
+        if value.is_some() {
+            Self::extend_persistent_ttl(env, &key);
+        }
+        value
     }
 
     fn verified_of(env: &Env, contract_id: &Address) -> bool {
@@ -4302,8 +4465,16 @@ impl LuminaRegistry {
         }
         state.count += 1;
         env.storage().persistent().set(&key, &state);
-        let ttl = window.max(REGISTRATION_WINDOW_TTL_EXTEND_TO);
-        env.storage().persistent().extend_ttl(&key, ttl, ttl);
+        // Keep the counter loadable well past its window: an entry that
+        // archives exactly when its window ends would force a restore on the
+        // owner's next registration.
+        let extend_to = REGISTRATION_WINDOW_TTL_EXTEND_TO
+            .max(window)
+            .min(env.storage().max_ttl());
+        let threshold = REGISTRATION_WINDOW_TTL_THRESHOLD.min(extend_to);
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, threshold, extend_to);
         Ok(())
     }
 
@@ -4518,6 +4689,14 @@ impl LuminaRegistry {
                     (Symbol::new(env, "contract_deactivated"),),
                     (contract_id.clone(), Symbol::new(env, "governance")),
                 );
+            }
+            ProposalAction::AdminTransfer(contract_id, new_owner) => {
+                let entry: ContractEntry = env
+                    .storage()
+                    .persistent()
+                    .get(&DataKey::Contract(contract_id.clone()))
+                    .ok_or(RegistryError::ContractNotFound)?;
+                Self::move_ownership(env, entry, new_owner.clone());
             }
             ProposalAction::Upgrade(new_wasm_hash) => {
                 env.deployer()
@@ -5883,6 +6062,40 @@ mod test {
     }
 
     #[test]
+    fn propose_migrate_category_requires_admin_membership() {
+        let (env, client, admin) = setup();
+        let stranger = Address::generate(&env);
+        let before = proposal_count(&env, &client);
+
+        assert_eq!(
+            client.try_propose_migrate_category(&stranger, &Category::Gaming, &Category::Nft),
+            Err(Ok(RegistryError::NotAdmin)),
+        );
+        assert_eq!(proposal_count(&env, &client), before);
+
+        client.propose_migrate_category(&admin, &Category::Gaming, &Category::Nft);
+        assert_eq!(proposal_count(&env, &client), before + 1);
+    }
+
+    #[test]
+    fn propose_migrate_category_remaps_registrations_only_on_execution() {
+        let (env, client, admin) = setup();
+        let (_owner, target) = register_sample(&env, &client);
+        let pid =
+            client.propose_migrate_category(&admin, &Category::Infrastructure, &Category::Payments);
+
+        assert_eq!(
+            client.get_categories(&target),
+            cats(&env, &[Category::Infrastructure])
+        );
+        pass_proposal(&env, &client, &admin, pid);
+        assert_eq!(
+            client.get_categories(&target),
+            cats(&env, &[Category::Payments])
+        );
+    }
+
+    #[test]
     fn propose_set_admin_weight_requires_admin_membership_and_signature() {
         let (env, client, admin) = setup();
         let stranger = Address::generate(&env);
@@ -6547,13 +6760,26 @@ mod test {
         assert!(page_contains(&new_entries, &target));
     }
 
+    /// Reassign `target` through governance: propose, approve, wait out the
+    /// timelock, execute. Admin transfers have no shortcut.
+    fn admin_transfer(
+        env: &Env,
+        client: &LuminaRegistryClient,
+        admin: &Address,
+        target: &Address,
+        new_owner: &Address,
+    ) {
+        let pid = client.propose_admin_transfer(admin, target, new_owner);
+        pass_proposal(env, client, admin, pid);
+    }
+
     #[test]
-    fn transfer_ownership_by_admin_succeeds() {
+    fn admin_transfer_by_governance_succeeds() {
         let (env, client, admin) = setup();
         let (owner, target) = register_sample(&env, &client);
         let new_owner = Address::generate(&env);
 
-        client.transfer_ownership(&admin, &target, &new_owner);
+        admin_transfer(&env, &client, &admin, &target, &new_owner);
 
         assert_eq!(client.get_contract(&target).owner, new_owner);
         assert_eq!(client.get_contracts_by_owner(&owner, &0, &10).len(), 0);
@@ -6561,14 +6787,57 @@ mod test {
     }
 
     #[test]
-    fn transfer_ownership_by_unrelated_caller_fails() {
+    fn admin_transfer_waits_for_the_timelock() {
+        let (env, client, admin) = setup();
+        let (owner, target) = register_sample(&env, &client);
+        let new_owner = Address::generate(&env);
+
+        let pid = client.propose_admin_transfer(&admin, &target, &new_owner);
+        assert_eq!(client.get_contract(&target).owner, owner);
+
+        client.approve_proposal(&admin, &pid);
+        assert_eq!(
+            client.try_execute_proposal(&admin, &pid),
+            Err(Ok(RegistryError::TimelockNotElapsed))
+        );
+        assert_eq!(client.get_contract(&target).owner, owner);
+
+        advance_ledger(&env, TIMELOCK_LEDGERS);
+        client.execute_proposal(&admin, &pid);
+        assert_eq!(client.get_contract(&target).owner, new_owner);
+    }
+
+    #[test]
+    fn propose_admin_transfer_by_non_admin_fails() {
         let (env, client, _admin) = setup();
         let (owner, target) = register_sample(&env, &client);
         let stranger = Address::generate(&env);
         let new_owner = Address::generate(&env);
+        let before = proposal_count(&env, &client);
+
         assert_eq!(
-            client.try_transfer_ownership(&stranger, &target, &new_owner),
-            Err(Ok(RegistryError::Unauthorized))
+            client.try_propose_admin_transfer(&stranger, &target, &new_owner),
+            Err(Ok(RegistryError::NotAdmin))
+        );
+        assert_eq!(proposal_count(&env, &client), before);
+        assert_eq!(client.get_contract(&target).owner, owner);
+    }
+
+    /// #436: the deprecated `DataKey::Admin` slot is not an authority. With
+    /// only that slot set (no admin set behind it), it cannot start a transfer.
+    #[test]
+    fn legacy_admin_key_alone_cannot_propose_admin_transfer() {
+        let (env, client, legacy) = setup();
+        let (owner, target) = register_sample(&env, &client);
+        let new_owner = Address::generate(&env);
+        env.as_contract(&client.address, || {
+            env.storage().instance().remove(&DataKey::Admins);
+            assert!(env.storage().instance().has(&DataKey::Admin));
+        });
+
+        assert_eq!(
+            client.try_propose_admin_transfer(&legacy, &target, &new_owner),
+            Err(Ok(RegistryError::NotInitialized))
         );
         assert_eq!(client.get_contract(&target).owner, owner);
     }
@@ -6654,14 +6923,14 @@ mod test {
     }
 
     #[test]
-    fn owner_cannot_transfer_in_one_step() {
+    fn owner_cannot_propose_admin_transfer() {
         let (env, client, _admin) = setup();
         let (owner, target) = register_sample(&env, &client);
         let new_owner = Address::generate(&env);
 
         assert_eq!(
-            client.try_transfer_ownership(&owner, &target, &new_owner),
-            Err(Ok(RegistryError::Unauthorized))
+            client.try_propose_admin_transfer(&owner, &target, &new_owner),
+            Err(Ok(RegistryError::NotAdmin))
         );
         assert_eq!(client.get_contract(&target).owner, owner);
     }
@@ -6674,7 +6943,7 @@ mod test {
         let recovered = Address::generate(&env);
 
         client.propose_ownership_transfer(&owner, &target, &proposed);
-        client.transfer_ownership(&admin, &target, &recovered);
+        admin_transfer(&env, &client, &admin, &target, &recovered);
 
         assert_eq!(client.get_pending_owner(&target), None);
         assert_eq!(
@@ -6697,10 +6966,10 @@ mod test {
     }
 
     #[test]
-    fn transfer_ownership_to_current_owner_is_noop() {
+    fn admin_transfer_to_current_owner_is_noop() {
         let (env, client, admin) = setup();
         let (owner, target) = register_sample(&env, &client);
-        client.transfer_ownership(&admin, &target, &owner);
+        admin_transfer(&env, &client, &admin, &target, &owner);
         let entries = client.get_contracts_by_owner(&owner, &0, &10);
         assert_eq!(entries.len(), 1);
     }
@@ -6729,8 +6998,8 @@ mod test {
         let new_owner = Address::generate(&env);
 
         assert_eq!(
-            client.try_transfer_ownership(&stranger, &target, &new_owner),
-            Err(Ok(RegistryError::Unauthorized)),
+            client.try_propose_admin_transfer(&stranger, &target, &new_owner),
+            Err(Ok(RegistryError::NotAdmin)),
         );
     }
 
@@ -7044,35 +7313,35 @@ mod test {
     }
 
     #[test]
-    fn transfer_ownership_succeeds_with_real_admin_signature() {
+    fn propose_admin_transfer_succeeds_with_real_admin_signature() {
         let (env, client, admin) = setup();
-        let (_owner, target) = register_sample(&env, &client);
+        let (owner, target) = register_sample(&env, &client);
         let new_owner = Address::generate(&env);
 
         env.mock_auths(&[MockAuth {
             address: &admin,
             invoke: &MockAuthInvoke {
                 contract: &client.address,
-                fn_name: "transfer_ownership",
+                fn_name: "propose_admin_transfer",
                 args: (admin.clone(), target.clone(), new_owner.clone()).into_val(&env),
                 sub_invokes: &[],
             },
         }]);
-        client.transfer_ownership(&admin, &target, &new_owner);
+        client.propose_admin_transfer(&admin, &target, &new_owner);
         assert_single_auth(
             &env,
             &admin,
             &client.address,
-            "transfer_ownership",
+            "propose_admin_transfer",
             (admin.clone(), target.clone(), new_owner.clone()).into_val(&env),
             std::vec![],
         );
-        assert_eq!(client.get_contract(&target).owner, new_owner);
+        assert_eq!(client.get_contract(&target).owner, owner);
     }
 
     #[test]
     #[should_panic(expected = "Error(Auth, InvalidAction)")]
-    fn transfer_ownership_without_caller_signature_panics() {
+    fn propose_admin_transfer_without_admin_signature_panics() {
         let (env, client, admin) = setup();
         let (_owner, target) = register_sample(&env, &client);
         let new_owner = Address::generate(&env);
@@ -7081,12 +7350,12 @@ mod test {
             address: &new_owner,
             invoke: &MockAuthInvoke {
                 contract: &client.address,
-                fn_name: "transfer_ownership",
+                fn_name: "propose_admin_transfer",
                 args: (admin.clone(), target.clone(), new_owner.clone()).into_val(&env),
                 sub_invokes: &[],
             },
         }]);
-        client.transfer_ownership(&admin, &target, &new_owner);
+        client.propose_admin_transfer(&admin, &target, &new_owner);
     }
 
     #[test]
@@ -9938,7 +10207,7 @@ mod test {
     // Each test below signs the call as a real, wrong address (never the
     // address the entrypoint's own `require_auth()` checks) via the exact
     // `MockAuth`/`MockAuthInvoke` pattern already used above for
-    // `update_metadata`, `transfer_ownership` and `upgrade`, and asserts the
+    // `update_metadata`, `propose_admin_transfer` and `upgrade`, and asserts the
     // call panics with `Error(Auth, InvalidAction)`. Removing the
     // corresponding `require_auth()` call from `lib.rs` makes the matching
     // test below pass auth and fail on the `should_panic` expectation instead
