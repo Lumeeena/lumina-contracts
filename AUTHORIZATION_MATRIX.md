@@ -57,6 +57,8 @@ executes. Exceptions are called out in the "Notes" column.
 | `propose_upgrade` | admin | Longer timelock on upgrade actions; see `UPGRADE_CANARY.md`. |
 | `propose_configure_staking` | admin | Rejected if proposed treasury or token overlaps an existing registration. |
 | `propose_set_verified` | admin | |
+| `propose_admin_transfer` | admin | Reassigns someone else's registration without its owner's signature (lost key). Replaces the former one-step `transfer_ownership`. Drops any pending owner offer when executed. |
+| `propose_migrate_category` | admin | Remaps every registration from one category to another when executed. |
 | `propose_slash` | admin | Rejected if amount is zero or negative. Slash itself freezes withdraw for `SLASH_LOCK_LEDGERS`. |
 | `propose_set_allowlist_enabled` | admin | |
 | `propose_set_allowlisted` | admin | |
@@ -88,8 +90,9 @@ executes. Exceptions are called out in the "Notes" column.
 
 Each of these is signed by the registration's current owner (the address on
 `ContractEntry.owner`). The two exceptions are `accept_ownership`, signed by
-the pending owner, and `transfer_ownership`, signed by an admin — both called
-out below.
+the pending owner. An admin reassigning a registration is a governance proposal
+(`propose_admin_transfer`), not an owner action, and is listed with the other
+proposals.
 
 | Entrypoint | Caller | Notes |
 | --- | --- | --- |
@@ -107,7 +110,6 @@ out below.
 | `propose_ownership_transfer` | owner | Changes nothing until the offer is accepted. |
 | `cancel_ownership_transfer` | owner | |
 | `accept_ownership` | the pending owner | |
-| `transfer_ownership` | admin only | One-step recovery for a lost owner key. Drops any pending offer. |
 
 ## Staker
 
@@ -143,9 +145,11 @@ none calls `require_auth`. They are not listed individually here —
 - `execute_proposal` is permissionless, not admin-only. It has no
   decision power — it just moves a proposal that has already passed
   through to its side effects.
-- `transfer_ownership` is signed by an admin, not the owner. This is
-  intentional: without it a lost owner key is a permanent freeze. Owners use
-  the two-step `propose_ownership_transfer` / `accept_ownership` flow.
+- An admin cannot reassign a registration in one call. `propose_admin_transfer`
+  runs through approval and the timelock like every other action on someone
+  else's registration. This is the recovery path for a lost owner key, and it
+  is the only admin route. Owners use the two-step
+  `propose_ownership_transfer` / `accept_ownership` flow.
 - `deactivate` is **owner only**, not admin. Admins deactivating someone
   else's registration go through `propose_deactivate`, which is why the
   two live side by side.
