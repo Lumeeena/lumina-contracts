@@ -4312,24 +4312,6 @@ impl LuminaRegistry {
         );
     }
 
-    fn superseded_by_of(env: &Env, contract_id: &Address) -> Option<Address> {
-        let key = DataKey::SupersededBy(contract_id.clone());
-        let value = env.storage().persistent().get::<DataKey, Address>(&key);
-        if value.is_some() {
-            Self::extend_persistent_ttl(env, &key);
-        }
-        value
-    }
-
-    fn metadata_uri_of(env: &Env, contract_id: &Address) -> Option<String> {
-        let key = DataKey::MetadataUri(contract_id.clone());
-        let value = env.storage().persistent().get::<DataKey, String>(&key);
-        if value.is_some() {
-            Self::extend_persistent_ttl(env, &key);
-        }
-        value
-    }
-
     fn verified_of(env: &Env, contract_id: &Address) -> bool {
         let key = DataKey::Verified(contract_id.clone());
         let value = env.storage().persistent().get::<DataKey, bool>(&key);
