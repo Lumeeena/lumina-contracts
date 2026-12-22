@@ -874,12 +874,17 @@ fn reentrancy_lock_is_released_after_errors_and_token_panics() {
 #[test]
 fn every_external_token_call_path_is_guarded() {
     let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let source = std::fs::read_to_string(manifest_dir.join("src/lib.rs"))
-        .expect("registry/src/lib.rs must be readable");
+    // Entrypoint bodies live in the modules the entrypoints delegate to, so
+    // the scan covers every production source file.
+    let mut source = std::string::String::new();
+    for file in ["src/lib.rs", "src/governance.rs"] {
+        source += &std::fs::read_to_string(manifest_dir.join(file))
+            .unwrap_or_else(|e| panic!("registry/{file} must be readable: {e}"));
+    }
     let prod_code = source
         .split("mod test {")
         .next()
-        .expect("registry/src/lib.rs should contain production code before `mod test {`");
+        .expect("production code should come before `mod test {`");
 
     // Every entrypoint that calls out to a token (directly or via apply_action).
     let guarded_entrypoints = [
@@ -893,10 +898,16 @@ fn every_external_token_call_path_is_guarded() {
 
     // Verify each guarded entrypoint acquires ReentrancyGuard::enter(&env)?.
     for fn_name in guarded_entrypoints {
-        let marker = std::format!("pub fn {fn_name}(");
-        let start = prod_code
-            .find(&marker)
-            .unwrap_or_else(|| panic!("entrypoint `{fn_name}` not found in registry/src/lib.rs"));
+        // The body is the `pub(crate)` function in its module when it has
+        // one; otherwise it is the `pub` entrypoint in lib.rs.
+        let marker = [
+            std::format!("pub(crate) fn {fn_name}("),
+            std::format!("pub fn {fn_name}("),
+        ]
+        .into_iter()
+        .find(|m| prod_code.contains(m.as_str()))
+        .unwrap_or_else(|| panic!("entrypoint `{fn_name}` not found in the registry sources"));
+        let start = prod_code.find(&marker).expect("marker was found above");
         let snippet = &prod_code[start..(start + 600).min(prod_code.len())];
         assert!(
             snippet.contains("ReentrancyGuard::enter(&env)?"),
@@ -917,7 +928,8 @@ fn every_external_token_call_path_is_guarded() {
     for line in prod_code.lines() {
         let trimmed = line.trim();
         if let Some(rest) = trimmed
-            .strip_prefix("pub fn ")
+            .strip_prefix("pub(crate) fn ")
+            .or_else(|| trimmed.strip_prefix("pub fn "))
             .or_else(|| trimmed.strip_prefix("fn "))
         {
             if let Some((name, _)) = rest.split_once('(') {
@@ -943,7 +955,8 @@ fn every_external_token_call_path_is_guarded() {
     for line in prod_code.lines() {
         let trimmed = line.trim();
         if let Some(rest) = trimmed
-            .strip_prefix("pub fn ")
+            .strip_prefix("pub(crate) fn ")
+            .or_else(|| trimmed.strip_prefix("pub fn "))
             .or_else(|| trimmed.strip_prefix("fn "))
         {
             if let Some((name, _)) = rest.split_once('(') {
