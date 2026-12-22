@@ -877,7 +877,7 @@ fn every_external_token_call_path_is_guarded() {
     // Entrypoint bodies live in the modules the entrypoints delegate to, so
     // the scan covers every production source file.
     let mut source = std::string::String::new();
-    for file in ["src/lib.rs", "src/governance.rs"] {
+    for file in ["src/lib.rs", "src/governance.rs", "src/staking.rs"] {
         source += &std::fs::read_to_string(manifest_dir.join(file))
             .unwrap_or_else(|e| panic!("registry/{file} must be readable: {e}"));
     }
