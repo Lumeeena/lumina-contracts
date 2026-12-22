@@ -379,8 +379,7 @@ was typed into a form:
 | `propose_set_allowlist_enabled(proposer, enabled)` | an admin — same |
 | `propose_set_allowlisted(proposer, owner, allowed)` | an admin — same |
 | `propose_set_rate_limit(proposer, limit, window_ledgers)` | an admin — same; zero limit disables it |
-| `propose_admin_transfer(proposer, contract_id, new_owner)` | an admin — same; reassigns a registration without its owner, e.g. after a lost key |
-| `propose_migrate_category(proposer, from, to)` | an admin — same; remaps every registration from one category to another |
+| `propose_set_proposal_rate_limit(proposer, limit, window_ledgers)` | an admin — same; caps proposals per admin per window, zero limit disables it |
 | `get_reputation(contract_id)` | anyone — stake, verified, lifetime slashed, lock expiry |
 | `get_contract_profile(contract_id)` | anyone — the entry and its reputation in one call |
 | `get_active_profiles(offset, limit)` | anyone — `get_active_contracts` with reputation attached |

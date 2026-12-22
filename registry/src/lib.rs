@@ -64,7 +64,7 @@
 //! | `register_contract` | CPU instructions | 25_000_000 |
 //! | `get_active_contracts` | CPU instructions | 25_000_000 |
 //! | `get_active_contracts_by_category` | CPU instructions | 25_000_000 |
-//! | `get_active_contracts` | Memory bytes | 5_000_000 |
+//! | `get_active_contracts` | Memory bytes | 5_100_000 |
 //!
 //! When a ceiling is intentionally raised, update this table in the same
 //! commit so the regression stays visible in review.
@@ -92,8 +92,8 @@
 //! host frame rollback clears it on any trap or panic.
 
 use soroban_sdk::{
-    contract, contracterror, contractimpl, contracttype, token, Address, BytesN, Env, Map, String,
-    Symbol, TryFromVal, Val, Vec,
+    contract, contracterror, contractimpl, contracttype, token, Address, BytesN, Env, IntoVal, Map,
+    String, Symbol, TryFromVal, Val, Vec,
 };
 
 extern crate alloc;
@@ -228,7 +228,7 @@ pub const EXPIRY_LEDGERS: u32 = 20;
 /// | 21 | `StakeNotEmpty` | The registration still holds stake, so it cannot be deregistered. | Call `withdraw_stake` until `get_stake` returns zero, then retry `deregister`. |
 /// | 22 | `InvalidRateLimit` | The rate limit configuration is invalid (zero window with a non-zero limit, or a window larger than `max_ttl`). | Pass `window_ledgers` in `1..=max_ttl` when `limit > 0`, or set `limit = 0` to disable limiting. |
 /// | 23 | `NotAllowlisted` | The owner is not allowlisted while permissioned registration is enabled. | Have governance execute `propose_set_allowlisted(owner, true)`, or disable the allowlist with `propose_set_allowlist_enabled(false)`. |
-/// | 24 | `RegistrationRateLimited` | The per-owner registration rate limit has been exceeded for the current window. | Wait for the current window to elapse, or have governance raise the limit via `propose_set_rate_limit`. |
+/// | 24 | `RegistrationRateLimited` | The per-owner registration rate limit, or the per-admin proposal rate limit, has been exceeded for the current window. | Wait for the current window to elapse, have another admin propose, or have governance raise the limit via `propose_set_rate_limit` or `propose_set_proposal_rate_limit`. |
 /// | 25 | `InsufficientFee` | The registration fee was not paid. | Ensure the owner holds at least `get_registration_fee()` of the stake token and approves the transfer before registering. |
 /// | 26 | `InvalidTags` | The tag count exceeds 10, or a tag is longer than 16 characters. | Pass at most 10 tags, each at most 16 characters long. |
 /// | 27 | `InvalidAttestation` | Attestation label is empty, too long, or maximum reached. | Pass a non-empty label of at most 64 bytes. |
@@ -307,7 +307,9 @@ pub enum RegistryError {
     InvalidRateLimit = 22,
     /// The owner is not allowlisted for registration.
     NotAllowlisted = 23,
-    /// The registration rate limit has been exceeded.
+    /// A registration or proposal rate limit was exceeded for this window.
+    // The proposal limit (#426) shares this code: a Soroban error enum holds
+    // at most 50 variants, and this one is full.
     RegistrationRateLimited = 24,
     /// Registration fee was not paid.
     InsufficientFee = 25,
@@ -712,6 +714,8 @@ pub enum ProposalAction {
     /// Set the voting weight of `admin` to `weight` (0 is not allowed —
     /// remove the admin instead). See `propose_set_admin_weight` (#247).
     SetAdminWeight(Address, u32),
+    /// Set the per-admin proposal limit and window; zero disables it (#426).
+    ConfigureProposalRateLimit(u32, u32),
     /// Execute actions in order in one transaction, reverting all on failure.
     /// Contains 1..=[`MAX_BATCH_ACTIONS`] actions; nested batches are forbidden.
     Batch(Vec<ProposalAction>),
@@ -733,7 +737,18 @@ pub const REGISTRATION_WINDOW_TTL_THRESHOLD: u32 = LONG_LIVED_TTL_THRESHOLD;
 /// restored.
 pub const REGISTRATION_WINDOW_TTL_EXTEND_TO: u32 = LONG_LIVED_TTL_EXTEND_TO;
 
+/// `ProposalWindow` follows the [`LONG_LIVED_TTL_THRESHOLD`] policy.
+pub const PROPOSAL_WINDOW_TTL_THRESHOLD: u32 = LONG_LIVED_TTL_THRESHOLD;
+
+/// Minimum number of ledgers a `ProposalWindow` entry is extended to. As with
+/// [`REGISTRATION_WINDOW_TTL_EXTEND_TO`], the horizon is `max(this, window)`,
+/// capped at the network's maximum entry TTL, so the counter stays loadable
+/// past its window instead of forcing a restore on the admin's next proposal.
+pub const PROPOSAL_WINDOW_TTL_EXTEND_TO: u32 = LONG_LIVED_TTL_EXTEND_TO;
+
 /// Fixed-window registration counter for one owner.
+// The per-admin proposal limit (#426) stores the same shape under
+// `ProposalRateKey::ProposalWindow`.
 #[contracttype]
 #[derive(Clone, Debug, PartialEq)]
 pub struct RegistrationWindow {
@@ -843,6 +858,9 @@ pub const ALLOWLISTED_TTL_EXTEND_TO: u32 = LONG_LIVED_TTL_EXTEND_TO;
 /// | `Paused` | instance | `bool`, pause flag | instance |
 /// | `ProposalDeposit` | instance | `i128`, deposit per proposal | instance |
 /// | `ProposalDepositPaid(u32)` | instance | `ProposalDepositRecord` | instance; removed on refund or forfeit |
+/// | `ProposalRateKey::ProposalRateLimit` | instance | `u32`, proposals per admin per window, zero disables | instance |
+/// | `ProposalRateKey::ProposalRateWindow` | instance | `u32`, window size in ledgers | instance |
+/// | `ProposalRateKey::ProposalWindow(Address)` | persistent | `RegistrationWindow`, one admin's current window counter | extended on write to the longer of the window and 3,110,400 ledgers |
 /// | `ContractCount` | instance | `u32`, live registrations | instance; lowered by `deregister` |
 /// | `ActiveCount` | instance | `u32`, active registrations | instance; lowered by the owner's `deactivate`, not by a governance `Deactivate` |
 /// | `TotalRegistered` | instance | `u32`, lifetime registrations | instance; never lowered |
@@ -1052,6 +1070,23 @@ pub enum DataKey {
     /// consults it only as a fallback for a registry that predates the admin
     /// set.
     Admin,
+}
+
+// Kept out of `DataKey` because a Soroban `#[contracttype]` enum holds at most
+// 50 variants and `DataKey` is one short of that. Keys encode by variant name,
+// so these must never reuse a `DataKey` variant name. The storage table above
+// `DataKey` lists each key's type and TTL. Docs here are `//`, not `///`:
+// doc comments on contract types are compiled into the wasm.
+/// Storage keys for the per-admin proposal rate limit (#426).
+#[contracttype]
+pub enum ProposalRateKey {
+    // u32: proposals one admin may open per window; zero disables limiting.
+    // Settable only through `ConfigureProposalRateLimit`.
+    ProposalRateLimit,
+    // u32: window size in ledgers.
+    ProposalRateWindow,
+    // RegistrationWindow: one admin's current window counter.
+    ProposalWindow(Address),
 }
 
 // ─── Reentrancy guard ──────────────────────────────────────────────────────
@@ -1705,9 +1740,7 @@ impl LuminaRegistry {
         access_control::require_auth(&proposer);
         let admins = Self::admin_index(&env);
         access_control::assert_admin(&admins, &proposer)?;
-        if limit > 0 && (window_ledgers == 0 || window_ledgers > env.storage().max_ttl()) {
-            return Err(RegistryError::InvalidRateLimit);
-        }
+        Self::validate_rate_limit(&env, limit, window_ledgers)?;
         let proposal_id = Self::create_proposal(
             &env,
             proposer.clone(),
@@ -1788,6 +1821,44 @@ impl LuminaRegistry {
                 proposer,
                 Symbol::new(&env, "set_proposal_deposit"),
                 amount,
+            ),
+        );
+        Ok(proposal_id)
+    }
+
+    /// Govern a per-admin limit of `limit` proposals per `window_ledgers`
+    /// ledgers (#426). Zero disables it. Over the limit, every `propose_*`
+    /// returns `RegistrationRateLimited`.
+    //
+    // Each admin's window opens with their first proposal and resets once
+    // `window_ledgers` have passed since it opened. The limit is per admin, so
+    // one compromised or careless admin cannot flood the proposal list, and
+    // the others can still propose, including a change to this limit. Every
+    // `propose_*` call counts, this one too. A non-zero limit with a zero
+    // window or one longer than the network's maximum entry TTL returns
+    // `InvalidRateLimit`.
+    pub fn propose_set_proposal_rate_limit(
+        env: Env,
+        proposer: Address,
+        limit: u32,
+        window_ledgers: u32,
+    ) -> Result<u32, RegistryError> {
+        access_control::require_auth(&proposer);
+        let admins = Self::admin_index(&env);
+        access_control::assert_admin(&admins, &proposer)?;
+        Self::validate_rate_limit(&env, limit, window_ledgers)?;
+        let proposal_id = Self::create_proposal(
+            &env,
+            proposer.clone(),
+            ProposalAction::ConfigureProposalRateLimit(limit, window_ledgers),
+        )?;
+        env.events().publish(
+            (Symbol::new(&env, "proposal_proposed"),),
+            (
+                proposal_id,
+                proposer,
+                Symbol::new(&env, "set_proposal_rate_limit"),
+                (limit, window_ledgers),
             ),
         );
         Ok(proposal_id)
@@ -2136,10 +2207,6 @@ impl LuminaRegistry {
     /// out of discovery immediately rather than wait for an unpause. It only
     /// clears the `active` flag and adjusts the active-count counter
     /// downward, so it cannot be used to add registry surface mid-incident.
-    ///
-    /// Deactivating an active registration starts its unbonding window: its
-    /// stake cannot be withdrawn for [`UNBONDING_LEDGERS`], so a slash already
-    /// on its way through governance can still land (#423).
     pub fn deactivate(
         env: Env,
         caller: Address,
@@ -4469,28 +4536,55 @@ impl LuminaRegistry {
     }
 
     fn consume_registration_rate(env: &Env, owner: &Address) -> Result<(), RegistryError> {
-        let limit: u32 = env
-            .storage()
-            .instance()
-            .get(&DataKey::RegistrationRateLimit)
-            .unwrap_or(0);
+        Self::consume_rate_window(
+            env,
+            DataKey::RegistrationRateLimit.into_val(env),
+            DataKey::RegistrationRateWindow.into_val(env),
+            DataKey::RegistrationWindow(owner.clone()).into_val(env),
+            REGISTRATION_WINDOW_TTL_THRESHOLD,
+            REGISTRATION_WINDOW_TTL_EXTEND_TO,
+        )
+    }
+
+    /// Count one proposal against `proposer`'s fixed window (#426), the same
+    /// way `consume_registration_rate` counts registrations per owner.
+    fn consume_proposal_rate(env: &Env, proposer: &Address) -> Result<(), RegistryError> {
+        Self::consume_rate_window(
+            env,
+            ProposalRateKey::ProposalRateLimit.into_val(env),
+            ProposalRateKey::ProposalRateWindow.into_val(env),
+            ProposalRateKey::ProposalWindow(proposer.clone()).into_val(env),
+            PROPOSAL_WINDOW_TTL_THRESHOLD,
+            PROPOSAL_WINDOW_TTL_EXTEND_TO,
+        )
+    }
+
+    /// Count one action against a fixed-window limit: `limit` actions per
+    /// `window` ledgers, read from the two instance keys, with the counter
+    /// stored as a `RegistrationWindow` under `counter_key`. A zero limit
+    /// disables it. Shared by the registration and proposal limits, and kept
+    /// non-generic (keys as `Val`) so the wasm carries it once.
+    fn consume_rate_window(
+        env: &Env,
+        limit_key: Val,
+        window_key: Val,
+        counter_key: Val,
+        ttl_threshold: u32,
+        ttl_extend_to: u32,
+    ) -> Result<(), RegistryError> {
+        let limit: u32 = env.storage().instance().get(&limit_key).unwrap_or(0);
         if limit == 0 {
             return Ok(());
         }
-        let window: u32 = env
-            .storage()
-            .instance()
-            .get(&DataKey::RegistrationRateWindow)
-            .unwrap_or(0);
+        let window: u32 = env.storage().instance().get(&window_key).unwrap_or(0);
         if window == 0 {
             return Err(RegistryError::InvalidRateLimit);
         }
         let now = env.ledger().sequence();
-        let key = DataKey::RegistrationWindow(owner.clone());
         let mut state: RegistrationWindow =
             env.storage()
                 .persistent()
-                .get(&key)
+                .get(&counter_key)
                 .unwrap_or(RegistrationWindow {
                     started_at: now,
                     count: 0,
@@ -4505,17 +4599,24 @@ impl LuminaRegistry {
             return Err(RegistryError::RegistrationRateLimited);
         }
         state.count += 1;
-        env.storage().persistent().set(&key, &state);
+        env.storage().persistent().set(&counter_key, &state);
         // Keep the counter loadable well past its window: an entry that
         // archives exactly when its window ends would force a restore on the
-        // owner's next registration.
-        let extend_to = REGISTRATION_WINDOW_TTL_EXTEND_TO
-            .max(window)
-            .min(env.storage().max_ttl());
-        let threshold = REGISTRATION_WINDOW_TTL_THRESHOLD.min(extend_to);
+        // next counted action.
+        let extend_to = ttl_extend_to.max(window).min(env.storage().max_ttl());
+        let threshold = ttl_threshold.min(extend_to);
         env.storage()
             .persistent()
-            .extend_ttl(&key, threshold, extend_to);
+            .extend_ttl(&counter_key, threshold, extend_to);
+        Ok(())
+    }
+
+    /// A non-zero limit needs a window in `1..=max_ttl`; a zero limit
+    /// disables limiting whatever the window.
+    fn validate_rate_limit(env: &Env, limit: u32, window: u32) -> Result<(), RegistryError> {
+        if limit > 0 && (window == 0 || window > env.storage().max_ttl()) {
+            return Err(RegistryError::InvalidRateLimit);
+        }
         Ok(())
     }
 
@@ -4590,6 +4691,9 @@ impl LuminaRegistry {
         // A configured proposal deposit invokes the token contract. Guard the
         // helper so every proposal entrypoint inherits the same protection.
         let _reentrancy_guard = ReentrancyGuard::enter(env)?;
+        // #426: count the proposal against the proposer's window before any
+        // deposit moves, so a rate-limited call costs nothing.
+        Self::consume_proposal_rate(env, &proposer)?;
         let id: u32 = env
             .storage()
             .instance()
@@ -5026,9 +5130,7 @@ impl LuminaRegistry {
                 );
             }
             ProposalAction::ConfigureRegistrationRateLimit(limit, window) => {
-                if *limit > 0 && (*window == 0 || *window > env.storage().max_ttl()) {
-                    return Err(RegistryError::InvalidRateLimit);
-                }
+                Self::validate_rate_limit(env, *limit, *window)?;
                 env.storage()
                     .instance()
                     .set(&DataKey::RegistrationRateLimit, limit);
@@ -5037,6 +5139,19 @@ impl LuminaRegistry {
                     .set(&DataKey::RegistrationRateWindow, window);
                 env.events().publish(
                     (Symbol::new(env, "registration_rate_limit_changed"),),
+                    (*limit, *window),
+                );
+            }
+            ProposalAction::ConfigureProposalRateLimit(limit, window) => {
+                Self::validate_rate_limit(env, *limit, *window)?;
+                env.storage()
+                    .instance()
+                    .set(&ProposalRateKey::ProposalRateLimit, limit);
+                env.storage()
+                    .instance()
+                    .set(&ProposalRateKey::ProposalRateWindow, window);
+                env.events().publish(
+                    (Symbol::new(env, "proposal_rate_limit_changed"),),
                     (*limit, *window),
                 );
             }

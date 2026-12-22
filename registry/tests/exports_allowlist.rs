@@ -107,6 +107,7 @@ const EXPECTED_EXPORTS: &[&str] = &[
     "propose_set_allowlisted",
     "propose_set_paused",
     "propose_set_proposal_deposit",
+    "propose_set_proposal_rate_limit",
     "propose_set_rate_limit",
     "propose_set_registration_fee",
     "propose_set_verified",
