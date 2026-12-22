@@ -22,13 +22,15 @@ use soroban_sdk::{token, Address, Env, String, Vec};
 
 use lumina_registry::{
     Category, LuminaRegistry, LuminaRegistryClient, RegistryError, TIMELOCK_LEDGERS,
+    UNBONDING_LEDGERS,
 };
 
 fn setup() -> (Env, LuminaRegistryClient<'static>, Address) {
     let env = Env::default();
     env.mock_all_auths();
     env.ledger().with_mut(|info| {
-        info.min_persistent_entry_ttl = TIMELOCK_LEDGERS * 4;
+        // Room for two proposals and the unbonding window in one test.
+        info.min_persistent_entry_ttl = TIMELOCK_LEDGERS * 8;
         info.min_temp_entry_ttl = TIMELOCK_LEDGERS * 4;
         info.max_entry_ttl = TIMELOCK_LEDGERS * 16;
     });
@@ -117,8 +119,10 @@ fn withdraw_still_succeeds_while_paused() {
 
     set_paused(&env, &client, &admin, true);
 
-    // Owner deactivates and withdraws under the pause. Both succeed.
+    // Owner deactivates and, once unbonded, withdraws under the pause. Both
+    // succeed.
     client.deactivate(&owner, &target);
+    advance_ledger(&env, UNBONDING_LEDGERS);
     assert_eq!(client.withdraw_stake(&owner, &target), 750);
     assert_eq!(client.get_stake(&target), 0);
     assert_eq!(token::Client::new(&env, &token_id).balance(&owner), 1_000);

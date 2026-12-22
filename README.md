@@ -37,10 +37,11 @@ Categories, staking and governance all exist to make that list worth trusting.
 (`indexer/src/registry.ts`) turns discovery on when `REGISTRY_CONTRACT_ID` and
 `REGISTRY_READ_ACCOUNT` are set. On a timer it then:
 
-1. Calls `get_active_contracts(offset, 50)` through `simulateTransaction`. This
-   is a read-only call, so the read account needs no key and pays no fee. It
-   keeps paging until a page comes back with fewer than 50 entries, with a
-   cap of 20 pages.
+1. Calls `get_active_contracts_after(cursor, 50)` through `simulateTransaction`,
+   passing the `contract_id` of the last entry from the previous page (`None`
+   to start). This is a read-only call, so the read account needs no key and
+   pays no fee. It keeps paging until a page comes back empty, with a cap of 20
+   pages.
 2. Takes `contract_id` from each `ContractEntry`. It drops any address that is
    not a `C…` contract address, because the registry accepts any `Address` and
    one account address in the list would make the whole `getEvents` filter fail.
@@ -49,11 +50,15 @@ Categories, staking and governance all exist to make that list worth trusting.
 Deactivating a registration therefore stops the indexer from polling that
 contract. Already-indexed events stay in the database.
 
-A note on paging semantics: `offset` is a position in *registration order*,
-counting deactivated entries, not a count of active ones. A page can come back
-with fewer than `limit` entries even when more active registrations follow,
-because the page skipped over deactivated entries. The same holds for
-`get_active_profiles` and `get_active_contracts_by_category`.
+A note on paging semantics: for the offset listings (`get_active_contracts`,
+`get_active_contract_ids`, `get_active_profiles`, `get_active_contracts_by_category`
+and the `*_page` views), `offset` and `limit` both count *active* registrations.
+`offset` is the number of active entries to skip, and a page returns up to
+`limit` of the rest. Deactivated entries count toward neither value, so advancing
+`offset` by the page size reads each registration exactly once. A page shorter
+than `limit` means the list has ended. Every listing view clamps `limit` to
+100. Walkers should prefer the cursor views (`*_after`), which do not depend on a
+numeric position at all.
 
 ### What the frontend reads
 
@@ -164,7 +169,6 @@ Registrations are also manageable after the fact:
 | `accept_ownership(new_owner, contract_id)` | the pending owner only |
 | `cancel_ownership_transfer(owner, contract_id)` | the registered owner only |
 | `get_pending_owner(contract_id)` | anyone |
-| `transfer_ownership(caller, contract_id, new_owner)` | the admin only — one-step recovery for a lost owner key |
 | `deactivate(caller, contract_id)` | the current owner or the admin |
 | `deregister(owner, contract_id)` | the registered owner only — entry must be deactivated and fully unstaked |
 | `renew(owner, contract_id)` | the registered owner only — see [Registration expiry and renewal](#registration-expiry-and-renewal) |
@@ -248,8 +252,8 @@ A manager may:
 - `deactivate(manager, contract_id)`
 
 A manager may **not** transfer ownership or withdraw stake — the two actions
-that move value. Those remain owner-only (or admin, for `transfer_ownership`
-and `deactivate`). Revocation via `clear_manager` is immediate: the next call
+that move value. Those remain owner-only. An admin can reassign a registration
+only through governance (`propose_admin_transfer`). Revocation via `clear_manager` is immediate: the next call
 from the former manager fails with `Unauthorized`.
 
 ### Batched governance actions
@@ -396,11 +400,14 @@ and cannot reach `Verified`.) Slashes move stake to the
 treasury and record their reason on-chain permanently, so a penalty stays
 auditable long after the stake it was taken from is gone.
 
-**Good standing**, the condition for `withdraw_stake`, is three things: you are
+**Good standing**, the condition for `withdraw_stake`, is four things: you are
 the registered owner, the registration is deactivated (you get collateral back
-by leaving, not while still listed), and no slash has landed within the last
-`SLASH_LOCK_LEDGERS` (~24 h). The lock is what stops an owner emptying the stake
-the moment a first slash reveals they are being watched.
+by leaving, not while still listed), it was deactivated at least
+`UNBONDING_LEDGERS` (~48 h) ago, and no slash has landed within the last
+`SLASH_LOCK_LEDGERS` (~24 h). The slash lock is what stops an owner emptying the
+stake the moment a first slash reveals they are being watched; the unbonding
+window stops an owner deactivating and withdrawing before a slash already
+proposed against them clears the timelock.
 
 Staking is closed until governance runs `propose_configure_staking` to name a
 SEP-41 token (native XLM via its Stellar Asset Contract works) and a treasury.

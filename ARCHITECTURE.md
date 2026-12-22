@@ -126,9 +126,13 @@ no write amplification and no per-entry storage migration.
 The indexes contain addresses rather than copies of `ContractEntry`.
 `get_active_contracts`, `get_active_contract_ids`, the active contract/profile
 page methods, `get_active_profiles`, and `get_active_contracts_by_category`
-apply `offset` to their underlying global or category index. They skip inactive
-or missing entries without consuming the result `limit`, continuing until the
-result is full or the raw index ends. `get_contracts_by_categories` differs: it
+count `offset` and `limit` in active entries. `offset` is the number of active
+entries to skip, and a page returns up to `limit` of the entries after them.
+Inactive or missing index entries count toward neither value, so advancing
+`offset` by the page's `limit` reads each registration exactly once. A page
+shorter than `limit` means the list has ended. Every listing view clamps `limit`
+to `MAX_PAGE_SIZE` (100), so a larger value returns a full page rather than
+trapping on budget. `get_contracts_by_categories` differs: it
 first builds a deduplicated union of active entries and then applies `offset`
 and `limit` to that filtered union. `get_contracts_by_owner` also differs: it
 resolves the owner's ordered index without active filtering and therefore
@@ -149,8 +153,9 @@ numeric offset. They are the recommended way to page a whole list: an offset
 walk re-reads everything before its position on every page, and an insertion
 mid-walk shifts every later page, whereas a cursor is anchored to a
 registration, so entries added while walking are appended and never duplicate
-or skip one already returned. The offset entrypoints are retained for one
-release and documented as deprecated.
+or skip one already returned. Indexers and other walkers should use the cursor
+views. The offset entrypoints are retained for one release and documented as
+deprecated.
 
 ## Registration lifecycle
 
@@ -162,10 +167,11 @@ release and documented as deprecated.
    counters.
 3. The owner may update metadata, tags, and categories. An owner transfers
    in two steps (`propose_ownership_transfer`, then `accept_ownership` by the new
-   owner) and can cancel in between. An admin can reassign in one step with
-   `transfer_ownership` to recover a lost key; the legacy single-admin slot is
-   also accepted there. Either route moves the address from the previous owner's
-   index to the new owner's and clears any pending offer.
+   owner) and can cancel in between. An admin can reassign a registration to
+   recover a lost key with `propose_admin_transfer`, which takes effect only
+   after approval and the timelock. The legacy single-admin slot grants nothing.
+   Either route moves the address from the previous owner's index to the new
+   owner's and clears any pending offer.
 4. `deactivate` is an immediate owner action. It clears only `active`; listing
    views filter the entry out while its metadata, reputation, and history
    remain available. Governance may deactivate somebody else's registration

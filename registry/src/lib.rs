@@ -77,7 +77,8 @@
 //! registry. Because statement ordering is implicit and easy to undo
 //! accidentally during a refactor, every entrypoint that calls out to an
 //! external token contract (`execute_proposal`, `register_contract`,
-//! `register_contracts`, `stake`, and `withdraw_stake`) also acquires an
+//! `register_contracts`, `stake`, `withdraw_stake`, and
+//! `forfeit_stale_proposal_deposit`) also acquires an
 //! explicit contract-wide [`ReentrancyGuard`] backed by temporary storage
 //! (`DataKey::ReentrancyLock`).
 //!
@@ -138,7 +139,8 @@ pub const TIMELOCK_LEDGERS: u32 = 10;
 /// shorter than [`TIMELOCK_LEDGERS`]: both are 17,280 ledgers (~24 h at six
 /// seconds per ledger), giving a follow-up slash proposal time to clear the
 /// governance timelock before stake unlocks. Do not tune either constant
-/// independently. `follow_up_slash_can_land_before_stake_unlocks` asserts this
+/// independently. [`UNBONDING_LEDGERS`] applies the same reasoning to
+/// deactivation. `follow_up_slash_can_land_before_stake_unlocks` asserts this
 /// relationship with the test constants.
 ///
 /// As with the timelock, tests use a small value so the ledger can be advanced
@@ -149,6 +151,33 @@ pub const SLASH_LOCK_LEDGERS: u32 = 17_280;
 /// Test configuration for slash lock ledgers.
 #[cfg(test)]
 pub const SLASH_LOCK_LEDGERS: u32 = 10;
+
+/// How long a registration's stake stays locked after it is deactivated (#423).
+///
+/// Deactivation is the precondition for [`LuminaRegistry::withdraw_stake`], so
+/// without a delay an owner who sees a slash proposal coming could deactivate
+/// and withdraw in the next ledger, long before the proposal clears
+/// [`TIMELOCK_LEDGERS`]. Deactivating, by the owner or by governance, therefore
+/// starts an unbonding window, and `withdraw_stake` returns `StakeLocked` until
+/// it ends.
+///
+/// The window is twice [`TIMELOCK_LEDGERS`] (34,560 ledgers, ~48 h at six
+/// seconds per ledger). A slash proposed before deactivation gets a full
+/// timelock to collect its approvals and a full timelock to clear, and becomes
+/// executable strictly before the stake unlocks. A window equal to the
+/// timelock would make the slash executable in the very ledger the stake
+/// unlocks, leaving the owner a race to withdraw first.
+///
+/// It shares the lock with [`SLASH_LOCK_LEDGERS`]: both write the ledger
+/// `withdraw_stake` waits for (`get_reputation(..).withdraw_locked_until`),
+/// and each only ever extends it, so a deactivation never shortens a
+/// post-slash lock and a slash never shortens an unbonding window. Keep this
+/// constant derived from [`TIMELOCK_LEDGERS`] so the two cannot drift apart.
+pub const UNBONDING_LEDGERS: u32 = 2 * TIMELOCK_LEDGERS;
+
+// A slash ready at deactivation must become executable strictly before the
+// stake unlocks, so the window can never be tuned down to the timelock.
+const _: () = assert!(UNBONDING_LEDGERS > TIMELOCK_LEDGERS);
 
 /// How many ledgers a registration stays current after `register_contract` or
 /// `renew`. Roughly one year at ~6 s per ledger.
@@ -193,7 +222,7 @@ pub const EXPIRY_LEDGERS: u32 = 20;
 /// | 15 | `StakingNotConfigured` | No stake token / treasury has been set, so staking is not open. | Have governance pass `propose_configure_staking` and execute it before staking. |
 /// | 16 | `InvalidAmount` | A stake, slash, or fee amount was zero or negative. | Pass a strictly positive amount for `stake` / `propose_slash`, and a non-negative fee for `propose_set_registration_fee`. |
 /// | 17 | `InsufficientStake` | The registration's staked balance is smaller than the requested amount. | Stake more first with `stake`, or reduce the requested amount to at most `get_stake`. |
-/// | 18 | `StakeLocked` | The stake is still inside the post-slash lock window. | Wait until `get_reputation(...).withdraw_locked_until` and retry `withdraw_stake`. |
+/// | 18 | `StakeLocked` | The stake is still inside the post-slash lock or the unbonding window that deactivation starts. | Wait until `get_reputation(...).withdraw_locked_until` and retry `withdraw_stake`. |
 /// | 19 | `RegistrationActive` | The registration is still active, so it cannot be withdrawn or deregistered. | Call `deactivate` first, then retry `withdraw_stake` or `deregister`. |
 /// | 20 | `NoCategories` | A registration or category query declared no categories. | Pass at least one `Category` (use `Category::Other` if none of the vocabulary fits). |
 /// | 21 | `StakeNotEmpty` | The registration still holds stake, so it cannot be deregistered. | Call `withdraw_stake` until `get_stake` returns zero, then retry `deregister`. |
@@ -265,7 +294,8 @@ pub enum RegistryError {
     InvalidAmount = 16,
     /// The registration's staked balance is smaller than the requested amount.
     InsufficientStake = 17,
-    /// The stake is still inside the post-slash lock window.
+    /// The stake is still inside the post-slash lock or the unbonding window
+    /// that deactivation starts.
     StakeLocked = 18,
     /// The registration is still active — deactivate before withdrawing.
     RegistrationActive = 19,
@@ -572,6 +602,10 @@ pub const MAX_ATTESTATION_LABEL_LEN: u32 = 64;
 /// caller force unbounded storage or rendering cost onto every consumer.
 pub const MAX_NAME_LEN: u32 = 64;
 
+/// Largest page any listing view returns. A larger `limit` is clamped to this
+/// value, so a caller passing `u32::MAX` gets a full page rather than a budget trap.
+const MAX_PAGE_SIZE: u32 = 100;
+
 /// Upper bound for a registration description. The limit is intentionally high
 /// enough for a summary while still keeping storage and rendering costs bounded.
 pub const MAX_DESCRIPTION_LEN: u32 = 512;
@@ -642,6 +676,9 @@ pub struct ContractConfig {
 pub enum ProposalAction {
     /// Deactivate the given contract on behalf of the registry (admin action).
     Deactivate(Address),
+    /// Reassign `(contract_id, new_owner)` without the owner's signature: the
+    /// admin recovery path for a lost owner key. See `propose_admin_transfer`.
+    AdminTransfer(Address, Address),
     /// Upgrade the contract wasm to the given hash.
     Upgrade(BytesN<32>),
     /// Add a new address to the admin set.
@@ -842,7 +879,7 @@ pub const ALLOWLISTED_TTL_EXTEND_TO: u32 = LONG_LIVED_TTL_EXTEND_TO;
 /// | `StakeOf(Address, Address)` | persistent | `i128`, one staker's stake | max on writes and reads; zeroed by `withdraw_stake` |
 /// | `Verified(Address)` | persistent | `bool`, governance verification | 30d/180d on writes and reads; removed by `deregister` |
 /// | `Slashes(Address)` | persistent | `Vec<SlashRecord>` | 30d/180d on `respond_to_slash`, not on slash; kept after `deregister` |
-/// | `WithdrawLockedUntil(Address)` | persistent | `u32`, post-slash lock ledger | max on writes and reads; removed by `deregister` |
+/// | `WithdrawLockedUntil(Address)` | persistent | `u32`, post-slash or unbonding lock ledger | max on writes and reads; removed by `deregister` |
 /// | `MinimumStake` | instance | `i128`, zero disables | instance |
 /// | `CategoryCount(Category)` | instance | `u32`, active registrations in a category | instance |
 /// | `Categories(Address)` | persistent | `Vec<Category>` | 30d/180d on writes and reads; removed by `deregister` |
@@ -864,7 +901,7 @@ pub const ALLOWLISTED_TTL_EXTEND_TO: u32 = LONG_LIVED_TTL_EXTEND_TO;
 /// | `MetadataUri(Address)` | persistent | `String`, off-chain metadata URI | max on writes and reads; removed by clearing the URI, kept after `deregister` |
 /// | `MigrationCursor` | unused | declared, never read or written | |
 /// | `ReentrancyLock` | temporary | `bool`, external call in progress | set and removed within one invocation |
-/// | `Admin` | instance | `Address`, legacy single admin | instance; written by `__constructor`, read by `get_admin` and `transfer_ownership` |
+/// | `Admin` | instance | `Address`, legacy single admin | instance; written by `__constructor`, read by `get_admin` only; grants no authority (#436) |
 ///
 /// The indexes (`OwnerContracts`, `AllContractsPage`, `ByCategory`) name
 /// `Contract` entries, so a removed or archived entry leaves a dead reference
@@ -948,7 +985,9 @@ pub enum DataKey {
     /// capped at [`MAX_SLASH_HISTORY`]. Older records are pruned; the
     /// lifetime total lives in `Reputation::slashed_total`.
     Slashes(Address),
-    /// u32 — ledger before which `withdraw_stake` is refused.
+    /// u32 — ledger before which `withdraw_stake` is refused. Raised by a
+    /// slash (`SLASH_LOCK_LEDGERS`) and by deactivation (`UNBONDING_LEDGERS`),
+    /// never lowered.
     WithdrawLockedUntil(Address),
     /// i128 — minimum stake threshold; zero disables it.
     MinimumStake,
@@ -1258,6 +1297,47 @@ impl LuminaRegistry {
         Ok(proposal_id)
     }
 
+    /// Propose reassigning a registration to `new_owner` without the owner's
+    /// signature. This is the recovery path for a lost owner key, and like
+    /// every other action on someone else's registration it goes through
+    /// approval and the timelock. Owners use `propose_ownership_transfer`.
+    pub fn propose_admin_transfer(
+        env: Env,
+        proposer: Address,
+        contract_id: Address,
+        new_owner: Address,
+    ) -> Result<u32, RegistryError> {
+        access_control::require_auth(&proposer);
+        let admins = Self::admin_index(&env);
+        access_control::assert_admin(&admins, &proposer)?;
+
+        if !env
+            .storage()
+            .persistent()
+            .has(&DataKey::Contract(contract_id.clone()))
+        {
+            return Err(RegistryError::ContractNotFound);
+        }
+
+        let proposal_id = Self::create_proposal(
+            &env,
+            proposer.clone(),
+            ProposalAction::AdminTransfer(contract_id.clone(), new_owner.clone()),
+        )?;
+
+        env.events().publish(
+            (Symbol::new(&env, "proposal_proposed"),),
+            (
+                proposal_id,
+                proposer,
+                Symbol::new(&env, "admin_transfer"),
+                (contract_id, new_owner),
+            ),
+        );
+
+        Ok(proposal_id)
+    }
+
     /// Propose adding a new admin.
     pub fn propose_add_admin(
         env: Env,
@@ -1510,6 +1590,37 @@ impl LuminaRegistry {
                 proposer,
                 Symbol::new(&env, "set_verified"),
                 contract_id,
+            ),
+        );
+
+        Ok(proposal_id)
+    }
+
+    /// Propose remapping every registration in category `from` to `to`.
+    /// Executes as `ProposalAction::MigrateCategory` once the timelock passes.
+    pub fn propose_migrate_category(
+        env: Env,
+        proposer: Address,
+        from: Category,
+        to: Category,
+    ) -> Result<u32, RegistryError> {
+        access_control::require_auth(&proposer);
+        let admins = Self::admin_index(&env);
+        access_control::assert_admin(&admins, &proposer)?;
+
+        let proposal_id = Self::create_proposal(
+            &env,
+            proposer.clone(),
+            ProposalAction::MigrateCategory(from, to),
+        )?;
+
+        env.events().publish(
+            (Symbol::new(&env, "proposal_proposed"),),
+            (
+                proposal_id,
+                proposer,
+                Symbol::new(&env, "migrate_category"),
+                (from, to),
             ),
         );
 
@@ -1975,6 +2086,52 @@ impl LuminaRegistry {
         Ok(())
     }
 
+    /// Withdraw an earlier approval of a proposal. Allowed until the proposal
+    /// executes. Returns `InvalidInput` if `admin` has not approved it.
+    ///
+    /// If the revocation drops the approval weight below the threshold, the
+    /// proposal's readiness is reset, so the timelock restarts when the
+    /// threshold is reached again.
+    pub fn revoke_approval(
+        env: Env,
+        admin: Address,
+        proposal_id: u32,
+    ) -> Result<(), RegistryError> {
+        access_control::require_auth(&admin);
+        let admins = Self::admin_index(&env);
+        access_control::assert_admin(&admins, &admin)?;
+
+        let mut proposal = Self::load_proposal(&env, proposal_id)?;
+
+        if proposal.executed {
+            return Err(RegistryError::AlreadyExecuted);
+        }
+
+        let position = proposal
+            .approvals
+            .first_index_of(&admin)
+            .ok_or(RegistryError::InvalidInput)?;
+        proposal.approvals.remove(position);
+
+        let threshold: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::Threshold)
+            .unwrap_or(1);
+        let weight = Self::approval_weight(&env, &proposal.approvals);
+        if proposal.ready_at != u32::MAX && weight < threshold {
+            proposal.ready_at = u32::MAX;
+        }
+
+        env.events().publish(
+            (Symbol::new(&env, "proposal_approval_revoked"),),
+            (proposal_id, admin, weight, threshold),
+        );
+
+        Self::save_proposal(&env, &proposal);
+        Ok(())
+    }
+
     // ── Governance: execution ───────────────────────────────────────────────
 
     /// Execute a proposal that has reached threshold and passed the timelock.
@@ -2080,6 +2237,7 @@ impl LuminaRegistry {
         if was_active {
             let categories = Self::categories_of(&env, &contract_id);
             Self::decrement_active_counts(&env, &categories);
+            Self::start_unbonding(&env, &contract_id);
         }
 
         env.events().publish(
@@ -2398,10 +2556,6 @@ impl LuminaRegistry {
             .instance()
             .get(&DataKey::RegistrationFee)
             .unwrap_or(0);
-        if fee > 0 {
-            let (token_id, treasury) = Self::staking_config(&env)?;
-            token::Client::new(&env, &token_id).transfer(&owner, &treasury, &fee);
-        }
 
         let entry = ContractEntry {
             contract_id: contract_id.clone(),
@@ -2454,6 +2608,13 @@ impl LuminaRegistry {
 
         Self::index_categories(&env, &contract_id, &categories);
         Self::increment_active_counts(&env, &categories);
+
+        // Transfer last (checks-effects-interactions): all state is written
+        // above. If the transfer fails, the transaction rolls those writes back.
+        if fee > 0 {
+            let (token_id, treasury) = Self::staking_config(&env)?;
+            token::Client::new(&env, &token_id).transfer(&owner, &treasury, &fee);
+        }
 
         env.events().publish(
             (Symbol::new(&env, "contract_registered"),),
@@ -2923,14 +3084,6 @@ impl LuminaRegistry {
             .get(&DataKey::Contract(contract_id.clone()))
             .ok_or(RegistryError::ContractNotFound)?;
 
-        let (token_id, _) = Self::staking_config(&env)?;
-
-        token::Client::new(&env, &token_id).transfer(
-            &staker,
-            &env.current_contract_address(),
-            &amount,
-        );
-
         Self::credit_owner_only_stake(&env, &contract_id, &entry.owner);
         let old_stake = Self::stake_of(&env, &contract_id);
         let staked = old_stake + amount;
@@ -2983,6 +3136,15 @@ impl LuminaRegistry {
             );
         }
 
+        // Transfer last (checks-effects-interactions): balances are credited
+        // above. If the transfer fails, the transaction rolls those writes back.
+        let (token_id, _) = Self::staking_config(&env)?;
+        token::Client::new(&env, &token_id).transfer(
+            &staker,
+            &env.current_contract_address(),
+            &amount,
+        );
+
         env.events().publish(
             (Symbol::new(&env, "stake_deposited"),),
             (contract_id, staker, amount, staked),
@@ -2992,6 +3154,11 @@ impl LuminaRegistry {
     }
 
     /// Reclaim the full remaining stake for a registration.
+    ///
+    /// Only after the registration is deactivated (`RegistrationActive`
+    /// otherwise) and its stake has unlocked (`StakeLocked` otherwise). The
+    /// lock covers [`UNBONDING_LEDGERS`] from deactivation and
+    /// [`SLASH_LOCK_LEDGERS`] from the latest slash, whichever ends later.
     ///
     /// Guarded by [`ReentrancyGuard`] because returning collateral calls out to
     /// the configured stake token contract. Complements, does not replace, CEI
@@ -3032,7 +3199,8 @@ impl LuminaRegistry {
         );
 
         Self::set_stake_of_staker(&env, &contract_id, &staker, 0);
-        let remaining = Self::stake_of(&env, &contract_id) - staked;
+        let total_before = Self::stake_of(&env, &contract_id);
+        let remaining = total_before - staked;
         Self::set_stake(&env, &contract_id, remaining);
         if remaining == 0 {
             env.storage()
@@ -3066,12 +3234,14 @@ impl LuminaRegistry {
             .instance()
             .get(&DataKey::MinimumStake)
             .unwrap_or(0);
-        if minimum > 0 && staked >= minimum {
+        // Compare the registration's total, not this staker's share: other
+        // stakers can keep it at or over the minimum (#429).
+        if minimum > 0 && total_before >= minimum && remaining < minimum {
             env.events().publish(
                 (Symbol::new(&env, "stake_crossed_minimum"),),
                 (
                     contract_id.clone(),
-                    0i128,
+                    remaining,
                     minimum,
                     Symbol::new(&env, "below"),
                 ),
@@ -3204,25 +3374,8 @@ impl LuminaRegistry {
         limit: u32,
     ) -> Vec<ContractEntry> {
         let index = Self::category_index(&env, &category);
-        let mut result = Vec::new(&env);
-
-        let mut i = offset;
-        while i < index.len() && result.len() < limit {
-            if let Some(contract_id) = index.get(i) {
-                if let Some(entry) = env
-                    .storage()
-                    .persistent()
-                    .get::<DataKey, ContractEntry>(&DataKey::Contract(contract_id))
-                {
-                    if entry.active {
-                        result.push_back(entry);
-                    }
-                }
-            }
-            i += 1;
-        }
-
-        result
+        let (entries, _) = Self::active_offset_page(&env, &index, offset, limit);
+        entries
     }
 
     /// Count of currently active registrations in a category.
@@ -3266,6 +3419,7 @@ impl LuminaRegistry {
         offset: u32,
         limit: u32,
     ) -> Result<Vec<ContractEntry>, RegistryError> {
+        let limit = limit.min(MAX_PAGE_SIZE);
         if categories.is_empty() {
             return Err(RegistryError::NoCategories);
         }
@@ -3347,7 +3501,10 @@ impl LuminaRegistry {
     ///
     /// - `stake` lifts a registration's total to the minimum or over (`above`);
     /// - a slash takes that total from the minimum or over to under it (`below`);
-    /// - `withdraw_stake` returns at least the minimum to one staker (`below`).
+    /// - `withdraw_stake` takes that total from the minimum or over to under
+    ///   it (`below`).
+    ///
+    /// The payload carries the registration's total after the change.
     ///
     /// Changing the minimum does not emit it for existing registrations.
     ///
@@ -3540,31 +3697,12 @@ impl LuminaRegistry {
     /// `get_active_contracts`, with each entry's reputation attached. Same
     /// offset/limit and active-filtering semantics.
     pub fn get_active_profiles(env: Env, offset: u32, limit: u32) -> Vec<ContractProfile> {
-        let all = Self::all_contracts(&env);
+        let (entries, _) =
+            Self::active_offset_page(&env, &Self::all_contracts(&env), offset, limit);
         let mut result = Vec::new(&env);
-
-        let mut i = offset;
-        while i < all.len() && result.len() < limit {
-            if let Some(contract_id) = all.get(i) {
-                if let Some(entry) = env
-                    .storage()
-                    .persistent()
-                    .get::<DataKey, ContractEntry>(&DataKey::Contract(contract_id.clone()))
-                {
-                    if entry.active {
-                        result.push_back(ContractProfile {
-                            reputation: Self::reputation_of(&env, &contract_id),
-                            superseded_by: Self::superseded_by_of(&env, &contract_id),
-                            metadata_uri: Self::metadata_uri_of(&env, &contract_id),
-                            registered_at_ts: Self::contract_timestamp(&env, &contract_id),
-                            entry,
-                        });
-                    }
-                }
-            }
-            i += 1;
+        for entry in entries.iter() {
+            result.push_back(Self::profile_of(&env, entry));
         }
-
         result
     }
 
@@ -3661,31 +3799,15 @@ impl LuminaRegistry {
     /// Paginated list of active registered contracts in registration order.
     ///
     /// **Deprecated:** prefer [`LuminaRegistry::get_active_contracts_after`].
-    /// `offset` indexes into the raw `AllContracts` index, so walking the whole
-    /// registry re-reads every earlier entry on each page, and a registration
-    /// inserted mid-walk shifts every later page. Retained for one release so
-    /// `lumina-backend`'s indexer keeps working; see #26.
+    /// `offset` counts active entries: it skips that many active registrations,
+    /// then returns up to `limit` more. Deactivated entries count toward neither
+    /// value. A walk re-reads everything before its position on each page, and
+    /// a registration inserted mid-walk shifts every later page. `limit` is
+    /// clamped to `MAX_PAGE_SIZE`. Retained for one release; see #26.
     pub fn get_active_contracts(env: Env, offset: u32, limit: u32) -> Vec<ContractEntry> {
-        let all = Self::all_contracts(&env);
-        let mut result = Vec::new(&env);
-
-        let mut i = offset;
-        while i < all.len() && result.len() < limit {
-            if let Some(contract_id) = all.get(i) {
-                if let Some(entry) = env
-                    .storage()
-                    .persistent()
-                    .get::<DataKey, ContractEntry>(&DataKey::Contract(contract_id))
-                {
-                    if entry.active {
-                        result.push_back(entry);
-                    }
-                }
-            }
-            i += 1;
-        }
-
-        result
+        let (entries, _) =
+            Self::active_offset_page(&env, &Self::all_contracts(&env), offset, limit);
+        entries
     }
 
     /// Cursor-based listing of active registrations, for callers walking the
@@ -3721,88 +3843,34 @@ impl LuminaRegistry {
     /// Paginated list of active contract addresses only, intended for indexers
     /// that need only the addresses without the full entries.
     pub fn get_active_contract_ids(env: Env, offset: u32, limit: u32) -> Vec<Address> {
-        let all = Self::all_contracts(&env);
-        let mut result = Vec::new(&env);
-
-        let mut i = offset;
-        while i < all.len() && result.len() < limit {
-            if let Some(contract_id) = all.get(i) {
-                if let Some(entry) = env
-                    .storage()
-                    .persistent()
-                    .get::<DataKey, ContractEntry>(&DataKey::Contract(contract_id.clone()))
-                {
-                    if entry.active {
-                        result.push_back(contract_id);
-                    }
-                }
-            }
-            i += 1;
+        let (entries, _) =
+            Self::active_offset_page(&env, &Self::all_contracts(&env), offset, limit);
+        let mut ids = Vec::new(&env);
+        for entry in entries.iter() {
+            ids.push_back(entry.contract_id);
         }
-
-        result
+        ids
     }
 
     /// Paginated list of active registered contracts with indication of whether more results exist.
     pub fn get_active_contracts_page(env: Env, offset: u32, limit: u32) -> ContractPage {
-        let all = Self::all_contracts(&env);
-        let mut entries = Vec::new(&env);
-
-        let mut i = offset;
-        while i < all.len() && entries.len() < limit {
-            if let Some(contract_id) = all.get(i) {
-                if let Some(entry) = env
-                    .storage()
-                    .persistent()
-                    .get::<DataKey, ContractEntry>(&DataKey::Contract(contract_id))
-                {
-                    if entry.active {
-                        entries.push_back(entry);
-                    }
-                }
-            }
-            i += 1;
-        }
-
-        let has_more = i < all.len();
-
+        let (entries, has_more) =
+            Self::active_offset_page(&env, &Self::all_contracts(&env), offset, limit);
         ContractPage { entries, has_more }
     }
 
     /// Paginated list of contract profiles with indication of whether more results exist.
     pub fn get_active_profiles_page(env: Env, offset: u32, limit: u32) -> ContractProfilePage {
-        let all = Self::all_contracts(&env);
-        let mut entries = Vec::new(&env);
-
-        let mut i = offset;
-        while i < all.len() && entries.len() < limit {
-            if let Some(contract_id) = all.get(i) {
-                if let Some(entry) = env
-                    .storage()
-                    .persistent()
-                    .get::<DataKey, ContractEntry>(&DataKey::Contract(contract_id.clone()))
-                {
-                    if entry.active {
-                        entries.push_back(ContractProfile {
-                            reputation: Self::reputation_of(&env, &contract_id),
-                            superseded_by: Self::superseded_by_of(&env, &contract_id),
-                            metadata_uri: Self::metadata_uri_of(&env, &contract_id),
-                            registered_at_ts: env
-                                .storage()
-                                .persistent()
-                                .get(&DataKey::ContractTimestamp(contract_id.clone()))
-                                .unwrap_or(0),
-                            entry,
-                        });
-                    }
-                }
-            }
-            i += 1;
+        let (entries, has_more) =
+            Self::active_offset_page(&env, &Self::all_contracts(&env), offset, limit);
+        let mut profiles = Vec::new(&env);
+        for entry in entries.iter() {
+            profiles.push_back(Self::profile_of(&env, entry));
         }
-
-        let has_more = i < all.len();
-
-        ContractProfilePage { entries, has_more }
+        ContractProfilePage {
+            entries: profiles,
+            has_more,
+        }
     }
 
     /// Returns active registrations ordered by staked amount descending, paginated.
@@ -3815,6 +3883,7 @@ impl LuminaRegistry {
     ///   As the registry grows, this view becomes expensive. Maintaining an index on write would invert this,
     ///   making the read cheap but imposing overhead on every stake mutation.
     pub fn get_active_contracts_by_stake(env: Env, offset: u32, limit: u32) -> ContractPage {
+        let limit = limit.min(MAX_PAGE_SIZE);
         let all = Self::all_contracts(&env);
 
         let mut active_with_stake: alloc::vec::Vec<(i128, u32, ContractEntry)> =
@@ -3859,6 +3928,7 @@ impl LuminaRegistry {
     /// ## Cost tradeoff: computed on read
     /// See `get_active_contracts_by_stake` for the tradeoffs of this approach.
     pub fn get_active_profiles_by_stake(env: Env, offset: u32, limit: u32) -> ContractProfilePage {
+        let limit = limit.min(MAX_PAGE_SIZE);
         let all = Self::all_contracts(&env);
 
         let mut active_with_stake: alloc::vec::Vec<(i128, u32, ContractProfile)> =
@@ -3917,6 +3987,7 @@ impl LuminaRegistry {
         offset: u32,
         limit: u32,
     ) -> Vec<ContractEntry> {
+        let limit = limit.min(MAX_PAGE_SIZE);
         let owned = Self::owner_index(&env, &owner);
         let mut result = Vec::new(&env);
 
@@ -4007,10 +4078,10 @@ impl LuminaRegistry {
     /// Only the current registered owner can call this. `owner` must authorize
     /// the call; the host will panic if authorization is absent.
     ///
-    /// **No format validation is performed.** Unlike `register_contract`, this
-    /// entrypoint does not check that `name` or `description` are non-empty or
-    /// within any length limit. Callers are responsible for supplying
-    /// well-formed values.
+    /// The new values are validated exactly as `register_contract` validates
+    /// them (#430): `name` must be non-empty, not entirely whitespace and at
+    /// most [`MAX_NAME_LEN`] bytes, and `description` at most
+    /// [`MAX_DESCRIPTION_LEN`] bytes. Nothing is written when either fails.
     ///
     /// # Arguments
     ///
@@ -4032,6 +4103,7 @@ impl LuminaRegistry {
     /// |-------|-----------|
     /// | [`RegistryError::ContractNotFound`] | No registration exists for `contract_id`. |
     /// | [`RegistryError::NotOwner`] | `owner` is not the address recorded on the registration. |
+    /// | [`RegistryError::InvalidMetadata`] | `name` is empty, blank or longer than [`MAX_NAME_LEN`], or `description` is longer than [`MAX_DESCRIPTION_LEN`]. |
     pub fn update_metadata(
         env: Env,
         owner: Address,
@@ -4060,6 +4132,11 @@ impl LuminaRegistry {
             .ok_or(RegistryError::ContractNotFound)?;
 
         access_control::assert_owner(&owner, &entry.owner)?;
+
+        // Hold an update to the same rules as registration, so an owner cannot
+        // register with a valid name and then replace it with one that
+        // `register_contract` would have refused (#430).
+        Self::validate_contract_metadata(&name, &description)?;
 
         entry.name = name.clone();
         entry.description = description;
@@ -4226,24 +4303,6 @@ impl LuminaRegistry {
             .persistent()
             .get(&DataKey::PendingOwner(contract_id))
     }
-
-    /// Admin-only, one-step reassignment for recovering a registration whose
-    /// owner key is lost. Owners use `propose_ownership_transfer`.
-    pub fn transfer_ownership(
-        env: Env,
-        caller: Address,
-        contract_id: Address,
-        new_owner: Address,
-    ) -> Result<(), RegistryError> {
-        access_control::require_auth(&caller);
-
-        let entry = Self::get_contract(env.clone(), contract_id)?;
-        access_control::assert_transfer_admin(&env, &caller)?;
-
-        Self::move_ownership(&env, entry, new_owner);
-
-        Ok(())
-    }
 }
 
 // ─── Internal helpers ──────────────────────────────────────────────────────
@@ -4281,6 +4340,24 @@ impl LuminaRegistry {
             (Symbol::new(env, "ownership_transferred"),),
             (contract_id, previous_owner, new_owner),
         );
+    }
+
+    fn superseded_by_of(env: &Env, contract_id: &Address) -> Option<Address> {
+        let key = DataKey::SupersededBy(contract_id.clone());
+        let value = env.storage().persistent().get::<DataKey, Address>(&key);
+        if value.is_some() {
+            Self::extend_persistent_ttl(env, &key);
+        }
+        value
+    }
+
+    fn metadata_uri_of(env: &Env, contract_id: &Address) -> Option<String> {
+        let key = DataKey::MetadataUri(contract_id.clone());
+        let value = env.storage().persistent().get::<DataKey, String>(&key);
+        if value.is_some() {
+            Self::extend_persistent_ttl(env, &key);
+        }
+        value
     }
 
     /// Write the verified flag and extend its TTL, so a registration that
@@ -4749,14 +4826,26 @@ impl LuminaRegistry {
                     .persistent()
                     .get(&DataKey::Contract(contract_id.clone()))
                     .ok_or(RegistryError::ContractNotFound)?;
+                let was_active = entry.active;
                 entry.active = false;
                 env.storage()
                     .persistent()
                     .set(&DataKey::Contract(contract_id.clone()), &entry);
+                if was_active {
+                    Self::start_unbonding(env, contract_id);
+                }
                 env.events().publish(
                     (Symbol::new(env, "contract_deactivated"),),
                     (contract_id.clone(), Symbol::new(env, "governance")),
                 );
+            }
+            ProposalAction::AdminTransfer(contract_id, new_owner) => {
+                let entry: ContractEntry = env
+                    .storage()
+                    .persistent()
+                    .get(&DataKey::Contract(contract_id.clone()))
+                    .ok_or(RegistryError::ContractNotFound)?;
+                Self::move_ownership(env, entry, new_owner.clone());
             }
             ProposalAction::Upgrade(new_wasm_hash) => {
                 env.deployer()
@@ -5013,7 +5102,13 @@ impl LuminaRegistry {
 
                 // Freeze what is left, so the owner cannot empty the stake
                 // before a second slash can clear the timelock.
-                Self::set_withdraw_locked_until(env, contract_id, slashed_at + SLASH_LOCK_LEDGERS);
+                // Raise rather than overwrite: an unbonding window already
+                // running past this point must not be cut short (#423).
+                Self::raise_withdraw_lock(
+                    env,
+                    contract_id,
+                    slashed_at.saturating_add(SLASH_LOCK_LEDGERS),
+                );
 
                 env.events().publish(
                     (Symbol::new(env, "stake_slashed"),),
@@ -5293,6 +5388,20 @@ impl LuminaRegistry {
         Self::extend_persistent_ttl(env, &key);
     }
 
+    /// Move the withdrawal lock out to `until`, never in. The post-slash lock
+    /// and the unbonding window share one ledger, so whichever ends later wins.
+    fn raise_withdraw_lock(env: &Env, contract_id: &Address, until: u32) {
+        if until > Self::withdraw_locked_until(env, contract_id) {
+            Self::set_withdraw_locked_until(env, contract_id, until);
+        }
+    }
+
+    /// Lock the stake for [`UNBONDING_LEDGERS`] from now (#423).
+    fn start_unbonding(env: &Env, contract_id: &Address) {
+        let until = env.ledger().sequence().saturating_add(UNBONDING_LEDGERS);
+        Self::raise_withdraw_lock(env, contract_id, until);
+    }
+
     fn contract_timestamp(env: &Env, contract_id: &Address) -> u64 {
         let key = DataKey::ContractTimestamp(contract_id.clone());
         let timestamp = env.storage().persistent().get(&key);
@@ -5461,6 +5570,56 @@ impl LuminaRegistry {
         }
     }
 
+    /// Active `ContractEntry`s in `index` after skipping the first `offset`
+    /// active entries, up to `limit`. Also reports whether another active entry
+    /// follows the page. `offset` and `limit` both count active entries, so a
+    /// caller that advances by `limit` reads each registration exactly once.
+    /// Inactive and dead references are skipped without counting toward either.
+    fn active_offset_page(
+        env: &Env,
+        index: &Vec<Address>,
+        offset: u32,
+        limit: u32,
+    ) -> (Vec<ContractEntry>, bool) {
+        let limit = limit.min(MAX_PAGE_SIZE);
+        let mut entries = Vec::new(env);
+        let mut skipped: u32 = 0;
+        for contract_id in index.iter() {
+            let entry = match env
+                .storage()
+                .persistent()
+                .get::<DataKey, ContractEntry>(&DataKey::Contract(contract_id))
+            {
+                Some(entry) => entry,
+                None => continue,
+            };
+            if !entry.active {
+                continue;
+            }
+            if skipped < offset {
+                skipped += 1;
+                continue;
+            }
+            if entries.len() == limit {
+                return (entries, true);
+            }
+            entries.push_back(entry);
+        }
+        (entries, false)
+    }
+
+    /// Build the `ContractProfile` for an already-loaded active entry.
+    fn profile_of(env: &Env, entry: ContractEntry) -> ContractProfile {
+        let contract_id = entry.contract_id.clone();
+        ContractProfile {
+            reputation: Self::reputation_of(env, &contract_id),
+            superseded_by: Self::superseded_by_of(env, &contract_id),
+            metadata_uri: Self::metadata_uri_of(env, &contract_id),
+            registered_at_ts: Self::contract_timestamp(env, &contract_id),
+            entry,
+        }
+    }
+
     /// Active `ContractEntry`s at or after `cursor` in `index`, up to `limit`.
     fn active_page_after(
         env: &Env,
@@ -5468,6 +5627,7 @@ impl LuminaRegistry {
         cursor: &Option<Address>,
         limit: u32,
     ) -> Vec<ContractEntry> {
+        let limit = limit.min(MAX_PAGE_SIZE);
         let mut result = Vec::new(env);
         let mut i = Self::cursor_start(index, cursor);
         while i < index.len() && result.len() < limit {
@@ -5496,6 +5656,7 @@ impl LuminaRegistry {
         cursor: &Option<Address>,
         limit: u32,
     ) -> Vec<ContractEntry> {
+        let limit = limit.min(MAX_PAGE_SIZE);
         let mut result = Vec::new(env);
         let mut i = Self::cursor_start(index, cursor);
         while i < index.len() && result.len() < limit {
@@ -6078,6 +6239,40 @@ mod test {
         assert!(unsigned.is_err());
         assert_eq!(proposal_count(&env, &client), before);
         assert_eq!(client.get_proposal_deposit(), 0);
+    }
+
+    #[test]
+    fn propose_migrate_category_requires_admin_membership() {
+        let (env, client, admin) = setup();
+        let stranger = Address::generate(&env);
+        let before = proposal_count(&env, &client);
+
+        assert_eq!(
+            client.try_propose_migrate_category(&stranger, &Category::Gaming, &Category::Nft),
+            Err(Ok(RegistryError::NotAdmin)),
+        );
+        assert_eq!(proposal_count(&env, &client), before);
+
+        client.propose_migrate_category(&admin, &Category::Gaming, &Category::Nft);
+        assert_eq!(proposal_count(&env, &client), before + 1);
+    }
+
+    #[test]
+    fn propose_migrate_category_remaps_registrations_only_on_execution() {
+        let (env, client, admin) = setup();
+        let (_owner, target) = register_sample(&env, &client);
+        let pid =
+            client.propose_migrate_category(&admin, &Category::Infrastructure, &Category::Payments);
+
+        assert_eq!(
+            client.get_categories(&target),
+            cats(&env, &[Category::Infrastructure])
+        );
+        pass_proposal(&env, &client, &admin, pid);
+        assert_eq!(
+            client.get_categories(&target),
+            cats(&env, &[Category::Payments])
+        );
     }
 
     #[test]
@@ -6745,13 +6940,26 @@ mod test {
         assert!(page_contains(&new_entries, &target));
     }
 
+    /// Reassign `target` through governance: propose, approve, wait out the
+    /// timelock, execute. Admin transfers have no shortcut.
+    fn admin_transfer(
+        env: &Env,
+        client: &LuminaRegistryClient,
+        admin: &Address,
+        target: &Address,
+        new_owner: &Address,
+    ) {
+        let pid = client.propose_admin_transfer(admin, target, new_owner);
+        pass_proposal(env, client, admin, pid);
+    }
+
     #[test]
-    fn transfer_ownership_by_admin_succeeds() {
+    fn admin_transfer_by_governance_succeeds() {
         let (env, client, admin) = setup();
         let (owner, target) = register_sample(&env, &client);
         let new_owner = Address::generate(&env);
 
-        client.transfer_ownership(&admin, &target, &new_owner);
+        admin_transfer(&env, &client, &admin, &target, &new_owner);
 
         assert_eq!(client.get_contract(&target).owner, new_owner);
         assert_eq!(client.get_contracts_by_owner(&owner, &0, &10).len(), 0);
@@ -6759,14 +6967,57 @@ mod test {
     }
 
     #[test]
-    fn transfer_ownership_by_unrelated_caller_fails() {
+    fn admin_transfer_waits_for_the_timelock() {
+        let (env, client, admin) = setup();
+        let (owner, target) = register_sample(&env, &client);
+        let new_owner = Address::generate(&env);
+
+        let pid = client.propose_admin_transfer(&admin, &target, &new_owner);
+        assert_eq!(client.get_contract(&target).owner, owner);
+
+        client.approve_proposal(&admin, &pid);
+        assert_eq!(
+            client.try_execute_proposal(&admin, &pid),
+            Err(Ok(RegistryError::TimelockNotElapsed))
+        );
+        assert_eq!(client.get_contract(&target).owner, owner);
+
+        advance_ledger(&env, TIMELOCK_LEDGERS);
+        client.execute_proposal(&admin, &pid);
+        assert_eq!(client.get_contract(&target).owner, new_owner);
+    }
+
+    #[test]
+    fn propose_admin_transfer_by_non_admin_fails() {
         let (env, client, _admin) = setup();
         let (owner, target) = register_sample(&env, &client);
         let stranger = Address::generate(&env);
         let new_owner = Address::generate(&env);
+        let before = proposal_count(&env, &client);
+
         assert_eq!(
-            client.try_transfer_ownership(&stranger, &target, &new_owner),
-            Err(Ok(RegistryError::Unauthorized))
+            client.try_propose_admin_transfer(&stranger, &target, &new_owner),
+            Err(Ok(RegistryError::NotAdmin))
+        );
+        assert_eq!(proposal_count(&env, &client), before);
+        assert_eq!(client.get_contract(&target).owner, owner);
+    }
+
+    /// #436: the deprecated `DataKey::Admin` slot is not an authority. With
+    /// only that slot set (no admin set behind it), it cannot start a transfer.
+    #[test]
+    fn legacy_admin_key_alone_cannot_propose_admin_transfer() {
+        let (env, client, legacy) = setup();
+        let (owner, target) = register_sample(&env, &client);
+        let new_owner = Address::generate(&env);
+        env.as_contract(&client.address, || {
+            env.storage().instance().remove(&DataKey::Admins);
+            assert!(env.storage().instance().has(&DataKey::Admin));
+        });
+
+        assert_eq!(
+            client.try_propose_admin_transfer(&legacy, &target, &new_owner),
+            Err(Ok(RegistryError::NotInitialized))
         );
         assert_eq!(client.get_contract(&target).owner, owner);
     }
@@ -6852,14 +7103,14 @@ mod test {
     }
 
     #[test]
-    fn owner_cannot_transfer_in_one_step() {
+    fn owner_cannot_propose_admin_transfer() {
         let (env, client, _admin) = setup();
         let (owner, target) = register_sample(&env, &client);
         let new_owner = Address::generate(&env);
 
         assert_eq!(
-            client.try_transfer_ownership(&owner, &target, &new_owner),
-            Err(Ok(RegistryError::Unauthorized))
+            client.try_propose_admin_transfer(&owner, &target, &new_owner),
+            Err(Ok(RegistryError::NotAdmin))
         );
         assert_eq!(client.get_contract(&target).owner, owner);
     }
@@ -6872,7 +7123,7 @@ mod test {
         let recovered = Address::generate(&env);
 
         client.propose_ownership_transfer(&owner, &target, &proposed);
-        client.transfer_ownership(&admin, &target, &recovered);
+        admin_transfer(&env, &client, &admin, &target, &recovered);
 
         assert_eq!(client.get_pending_owner(&target), None);
         assert_eq!(
@@ -6895,10 +7146,10 @@ mod test {
     }
 
     #[test]
-    fn transfer_ownership_to_current_owner_is_noop() {
+    fn admin_transfer_to_current_owner_is_noop() {
         let (env, client, admin) = setup();
         let (owner, target) = register_sample(&env, &client);
-        client.transfer_ownership(&admin, &target, &owner);
+        admin_transfer(&env, &client, &admin, &target, &owner);
         let entries = client.get_contracts_by_owner(&owner, &0, &10);
         assert_eq!(entries.len(), 1);
     }
@@ -6927,8 +7178,8 @@ mod test {
         let new_owner = Address::generate(&env);
 
         assert_eq!(
-            client.try_transfer_ownership(&stranger, &target, &new_owner),
-            Err(Ok(RegistryError::Unauthorized)),
+            client.try_propose_admin_transfer(&stranger, &target, &new_owner),
+            Err(Ok(RegistryError::NotAdmin)),
         );
     }
 
@@ -7242,35 +7493,35 @@ mod test {
     }
 
     #[test]
-    fn transfer_ownership_succeeds_with_real_admin_signature() {
+    fn propose_admin_transfer_succeeds_with_real_admin_signature() {
         let (env, client, admin) = setup();
-        let (_owner, target) = register_sample(&env, &client);
+        let (owner, target) = register_sample(&env, &client);
         let new_owner = Address::generate(&env);
 
         env.mock_auths(&[MockAuth {
             address: &admin,
             invoke: &MockAuthInvoke {
                 contract: &client.address,
-                fn_name: "transfer_ownership",
+                fn_name: "propose_admin_transfer",
                 args: (admin.clone(), target.clone(), new_owner.clone()).into_val(&env),
                 sub_invokes: &[],
             },
         }]);
-        client.transfer_ownership(&admin, &target, &new_owner);
+        client.propose_admin_transfer(&admin, &target, &new_owner);
         assert_single_auth(
             &env,
             &admin,
             &client.address,
-            "transfer_ownership",
+            "propose_admin_transfer",
             (admin.clone(), target.clone(), new_owner.clone()).into_val(&env),
             std::vec![],
         );
-        assert_eq!(client.get_contract(&target).owner, new_owner);
+        assert_eq!(client.get_contract(&target).owner, owner);
     }
 
     #[test]
     #[should_panic(expected = "Error(Auth, InvalidAction)")]
-    fn transfer_ownership_without_caller_signature_panics() {
+    fn propose_admin_transfer_without_admin_signature_panics() {
         let (env, client, admin) = setup();
         let (_owner, target) = register_sample(&env, &client);
         let new_owner = Address::generate(&env);
@@ -7279,12 +7530,12 @@ mod test {
             address: &new_owner,
             invoke: &MockAuthInvoke {
                 contract: &client.address,
-                fn_name: "transfer_ownership",
+                fn_name: "propose_admin_transfer",
                 args: (admin.clone(), target.clone(), new_owner.clone()).into_val(&env),
                 sub_invokes: &[],
             },
         }]);
-        client.transfer_ownership(&admin, &target, &new_owner);
+        client.propose_admin_transfer(&admin, &target, &new_owner);
     }
 
     #[test]
@@ -7940,6 +8191,7 @@ mod test {
         let (owner, target) = register_and_stake(&env, &client, &token_id, 750);
 
         client.deactivate(&owner, &target);
+        advance_ledger(&env, UNBONDING_LEDGERS);
         assert_eq!(
             withdraw_and_assert_solvency(&env, &client, &token_id, &owner, &target),
             750
@@ -7971,6 +8223,7 @@ mod test {
         let (owner, target) = register_and_stake(&env, &client, &token_id, 500);
         let stranger = Address::generate(&env);
         client.deactivate(&owner, &target);
+        advance_ledger(&env, UNBONDING_LEDGERS);
 
         assert_eq!(
             client.try_withdraw_stake(&stranger, &target),
@@ -7985,6 +8238,7 @@ mod test {
         let (env, client, _admin, token_id, _treasury) = setup_staking();
         let (owner, target) = register_sample(&env, &client);
         client.deactivate(&owner, &target);
+        advance_ledger(&env, UNBONDING_LEDGERS);
 
         assert_eq!(
             client.try_withdraw_stake(&owner, &target),
@@ -7998,10 +8252,12 @@ mod test {
         let (env, client, admin, token_id, _treasury) = setup_staking();
         let (owner, target) = register_and_stake(&env, &client, &token_id, 1_000);
 
+        // Deactivate and unbond first, so the slash lock is the only lock left.
+        client.deactivate(&owner, &target);
+        advance_ledger(&env, UNBONDING_LEDGERS);
+
         let reason = String::from_str(&env, "under investigation");
         slash_and_assert_solvency(&env, &client, &token_id, &admin, &target, 200, &reason);
-
-        client.deactivate(&owner, &target);
 
         // Deactivated and owned by the caller, but the slash lock is what
         // stops the owner emptying the remainder before a second slash can
@@ -8019,9 +8275,12 @@ mod test {
         let (env, client, admin, token_id, _treasury) = setup_staking();
         let (owner, target) = register_and_stake(&env, &client, &token_id, 1_000);
 
+        // Deactivate and unbond first, so the slash lock is the only lock left.
+        client.deactivate(&owner, &target);
+        advance_ledger(&env, UNBONDING_LEDGERS);
+
         let reason = String::from_str(&env, "under investigation");
         slash_and_assert_solvency(&env, &client, &token_id, &admin, &target, 200, &reason);
-        client.deactivate(&owner, &target);
 
         advance_ledger(&env, SLASH_LOCK_LEDGERS);
 
@@ -8033,6 +8292,141 @@ mod test {
         assert_eq!(balance(&env, &token_id, &owner), 800);
         assert_eq!(client.get_stake(&target), 0);
         assert_solvency(&env, &client, &token_id);
+    }
+
+    // ── Unbonding window (#423) ─────────────────────────────────────────────
+
+    #[test]
+    fn withdraw_is_locked_until_the_unbonding_window_ends() {
+        let (env, client, _admin, token_id, _treasury) = setup_staking();
+        let (owner, target) = register_and_stake(&env, &client, &token_id, 500);
+
+        let deactivated_at = env.ledger().sequence();
+        client.deactivate(&owner, &target);
+
+        let reputation = client.get_reputation(&target);
+        assert_eq!(
+            reputation.withdraw_locked_until,
+            deactivated_at + UNBONDING_LEDGERS
+        );
+        assert!(reputation.withdraw_locked);
+        assert_eq!(
+            client.try_withdraw_stake(&owner, &target),
+            Err(Ok(RegistryError::StakeLocked)),
+        );
+
+        // One ledger short of the window is still locked...
+        advance_ledger(&env, UNBONDING_LEDGERS - 1);
+        assert_eq!(
+            client.try_withdraw_stake(&owner, &target),
+            Err(Ok(RegistryError::StakeLocked)),
+        );
+
+        // ...and the window's last ledger releases it.
+        advance_ledger(&env, 1);
+        assert_eq!(
+            withdraw_and_assert_solvency(&env, &client, &token_id, &owner, &target),
+            500
+        );
+        assert_eq!(balance(&env, &token_id, &owner), 500);
+    }
+
+    #[test]
+    fn slash_proposed_before_deactivation_still_lands() {
+        let (env, client, admin, token_id, treasury) = setup_staking();
+        let (owner, target) = register_and_stake(&env, &client, &token_id, 1_000);
+
+        // The slash is proposed and approved, then the owner deactivates in
+        // the same ledger to try to pull the stake out from under it.
+        let reason = String::from_str(&env, "caught before leaving");
+        let pid = client.propose_slash(&admin, &target, &300, &reason);
+        client.approve_proposal(&admin, &pid);
+        client.deactivate(&owner, &target);
+
+        // Locked for the whole timelock, including the first ledger the slash
+        // can execute in.
+        advance_ledger(&env, TIMELOCK_LEDGERS);
+        assert_eq!(
+            client.try_withdraw_stake(&owner, &target),
+            Err(Ok(RegistryError::StakeLocked)),
+        );
+
+        client.execute_proposal(&admin, &pid);
+        assert_eq!(client.get_stake(&target), 700);
+        assert_eq!(balance(&env, &token_id, &treasury), 300);
+        assert_solvency(&env, &client, &token_id);
+
+        // Only what survived the slash comes back once every lock has passed.
+        advance_ledger(&env, UNBONDING_LEDGERS.max(SLASH_LOCK_LEDGERS));
+        assert_eq!(
+            withdraw_and_assert_solvency(&env, &client, &token_id, &owner, &target),
+            700
+        );
+    }
+
+    #[test]
+    fn governance_deactivation_starts_the_unbonding_window() {
+        let (env, client, admin, token_id, _treasury) = setup_staking();
+        let (owner, target) = register_and_stake(&env, &client, &token_id, 500);
+
+        let pid = client.propose_deactivate(&admin, &target);
+        pass_proposal(&env, &client, &admin, pid);
+        let deactivated_at = env.ledger().sequence();
+
+        assert_eq!(
+            client.get_reputation(&target).withdraw_locked_until,
+            deactivated_at + UNBONDING_LEDGERS
+        );
+        assert_eq!(
+            client.try_withdraw_stake(&owner, &target),
+            Err(Ok(RegistryError::StakeLocked)),
+        );
+
+        advance_ledger(&env, UNBONDING_LEDGERS);
+        assert_eq!(
+            withdraw_and_assert_solvency(&env, &client, &token_id, &owner, &target),
+            500
+        );
+    }
+
+    #[test]
+    fn a_slash_does_not_shorten_the_unbonding_window() {
+        let (env, client, admin, token_id, _treasury) = setup_staking();
+        let (owner, target) = register_and_stake(&env, &client, &token_id, 1_000);
+
+        let reason = String::from_str(&env, "lands mid-unbonding");
+        let pid = client.propose_slash(&admin, &target, &100, &reason);
+        client.approve_proposal(&admin, &pid);
+
+        advance_ledger(&env, TIMELOCK_LEDGERS / 2);
+        let deactivated_at = env.ledger().sequence();
+        client.deactivate(&owner, &target);
+        let unbonded_at = deactivated_at + UNBONDING_LEDGERS;
+
+        // The slash lock it sets ends before the unbonding window does.
+        advance_ledger(&env, TIMELOCK_LEDGERS / 2);
+        client.execute_proposal(&admin, &pid);
+        assert!(env.ledger().sequence() + SLASH_LOCK_LEDGERS < unbonded_at);
+        assert_eq!(
+            client.get_reputation(&target).withdraw_locked_until,
+            unbonded_at
+        );
+    }
+
+    #[test]
+    fn deactivating_again_does_not_extend_the_window() {
+        let (env, client, _admin, token_id, _treasury) = setup_staking();
+        let (owner, target) = register_and_stake(&env, &client, &token_id, 500);
+
+        let deactivated_at = env.ledger().sequence();
+        client.deactivate(&owner, &target);
+        advance_ledger(&env, UNBONDING_LEDGERS / 2);
+        client.deactivate(&owner, &target);
+
+        assert_eq!(
+            client.get_reputation(&target).withdraw_locked_until,
+            deactivated_at + UNBONDING_LEDGERS
+        );
     }
 
     // ── Reputation views ────────────────────────────────────────────────────
@@ -8161,9 +8555,9 @@ mod test {
             Err(Ok(RegistryError::StakeLocked)),
         );
 
-        // Once the lock expires the remainder — and only the remainder —
-        // comes back.
-        advance_ledger(&env, SLASH_LOCK_LEDGERS);
+        // Once both the slash lock and the unbonding window expire the
+        // remainder — and only the remainder — comes back.
+        advance_ledger(&env, SLASH_LOCK_LEDGERS.max(UNBONDING_LEDGERS));
         assert_eq!(
             withdraw_and_assert_solvency(&env, &client, &token_id, &owner, &target),
             750
@@ -8333,6 +8727,8 @@ mod test {
         token.mint(&owner, &750);
         client.stake(&owner, &target, &750);
         client.deactivate(&owner, &target);
+        // Past the unbonding window, so the refusal below is the token's.
+        advance_ledger(&env, UNBONDING_LEDGERS);
 
         token.set_failing(&true);
         assert!(client.try_withdraw_stake(&owner, &target).is_err());
@@ -8383,11 +8779,13 @@ mod test {
         assert_eq!(token.balance(&treasury), 400);
         assert_accounting_matches_token(&client, &token, &[&target]);
 
-        // The retried slash applied its lock as normal.
-        client.deactivate(&owner, &target);
+        // The retried slash applied its lock as normal. Read it directly:
+        // deactivating to try a withdrawal would start the unbonding window too.
+        let reputation = client.get_reputation(&target);
+        assert!(reputation.withdraw_locked);
         assert_eq!(
-            client.try_withdraw_stake(&owner, &target),
-            Err(Ok(RegistryError::StakeLocked)),
+            reputation.withdraw_locked_until,
+            env.ledger().sequence() + SLASH_LOCK_LEDGERS
         );
     }
 
@@ -8406,6 +8804,8 @@ mod test {
         client.approve_proposal(&admin, &pid);
         advance_ledger(&env, TIMELOCK_LEDGERS);
         client.deactivate(&owner_b, &b);
+        // Past the unbonding window, so `b`'s withdrawal fails on the token.
+        advance_ledger(&env, UNBONDING_LEDGERS);
 
         token.set_failing(&true);
         assert!(client.try_execute_proposal(&admin, &pid).is_err());
@@ -8957,6 +9357,7 @@ mod test {
             Err(Ok(RegistryError::RegistrationActive)),
         );
         client.deactivate(&new_owner, &target);
+        advance_ledger(&env, UNBONDING_LEDGERS);
         assert_eq!(
             client.try_withdraw_stake(&new_owner, &target),
             Err(Ok(RegistryError::InsufficientStake)),
@@ -9464,7 +9865,7 @@ mod test {
         slash_and_assert_solvency(&env, &client, &token_id, &admin, &target, 100, &reason);
         client.deactivate(&owner, &target);
 
-        advance_ledger(&env, SLASH_LOCK_LEDGERS);
+        advance_ledger(&env, SLASH_LOCK_LEDGERS.max(UNBONDING_LEDGERS));
         withdraw_and_assert_solvency(&env, &client, &token_id, &owner, &target);
         client.deregister(&owner, &target);
 
@@ -9648,7 +10049,7 @@ mod test {
         client.respond_to_slash(&owner, &target, &0, &response);
 
         client.deactivate(&owner, &target);
-        advance_ledger(&env, SLASH_LOCK_LEDGERS);
+        advance_ledger(&env, SLASH_LOCK_LEDGERS.max(UNBONDING_LEDGERS));
         withdraw_and_assert_solvency(&env, &client, &token_id, &owner, &target);
         client.deregister(&owner, &target);
 
@@ -10136,7 +10537,7 @@ mod test {
     // Each test below signs the call as a real, wrong address (never the
     // address the entrypoint's own `require_auth()` checks) via the exact
     // `MockAuth`/`MockAuthInvoke` pattern already used above for
-    // `update_metadata`, `transfer_ownership` and `upgrade`, and asserts the
+    // `update_metadata`, `propose_admin_transfer` and `upgrade`, and asserts the
     // call panics with `Error(Auth, InvalidAction)`. Removing the
     // corresponding `require_auth()` call from `lib.rs` makes the matching
     // test below pass auth and fail on the `should_panic` expectation instead

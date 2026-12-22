@@ -318,15 +318,14 @@ fn deregister_unregistered_fails_before_initialize() {
     );
 }
 
-/// `transfer_ownership` fails with `ContractNotFound` for an unregistered contract.
+/// `propose_admin_transfer` fails with `ContractNotFound` for an unregistered contract.
 #[test]
-fn transfer_ownership_fails_for_unregistered_contract() {
-    let (env, client, _admin) = setup_uninitialized();
-    let caller = Address::generate(&env);
+fn propose_admin_transfer_fails_for_unregistered_contract() {
+    let (env, client, admin) = setup_uninitialized();
     let target = Address::generate(&env);
     let new_owner = Address::generate(&env);
     assert_eq!(
-        client.try_transfer_ownership(&caller, &target, &new_owner),
+        client.try_propose_admin_transfer(&admin, &target, &new_owner),
         Err(Ok(RegistryError::ContractNotFound))
     );
 }

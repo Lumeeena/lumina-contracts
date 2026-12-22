@@ -17,7 +17,8 @@ use soroban_sdk::testutils::{Address as _, Ledger};
 use soroban_sdk::{contract, contractimpl, contracttype, Address, Env, String, Vec};
 
 use lumina_registry::{
-    Category, LuminaRegistry, LuminaRegistryClient, RegistryError, TIMELOCK_LEDGERS,
+    Category, LuminaRegistry, LuminaRegistryClient, SLASH_LOCK_LEDGERS, TIMELOCK_LEDGERS,
+    UNBONDING_LEDGERS,
 };
 
 // ─── A SEP-41-shaped token whose `transfer` can be switched off ─────────────
@@ -198,6 +199,8 @@ fn withdraw_fails_cleanly_and_keeps_the_stake_recorded() {
     token.mint(&owner, &750);
     client.stake(&owner, &target, &750);
     client.deactivate(&owner, &target);
+    // Past the unbonding window, so the refusal below is the token's.
+    advance_ledger(&env, UNBONDING_LEDGERS);
 
     token.set_failing(&true);
     assert!(client.try_withdraw_stake(&owner, &target).is_err());
@@ -249,10 +252,12 @@ fn slash_execution_fails_cleanly_when_the_token_refuses_the_transfer() {
     assert_eq!(token.balance(&treasury), 400);
     assert_solvency(&client, &token, &[&target]);
 
-    // The retried slash applied its withdraw lock as normal.
-    client.deactivate(&owner, &target);
+    // The retried slash applied its withdraw lock as normal. Read it directly:
+    // deactivating to try a withdrawal would start the unbonding window too.
+    let reputation = client.get_reputation(&target);
+    assert!(reputation.withdraw_locked);
     assert_eq!(
-        client.try_withdraw_stake(&owner, &target),
-        Err(Ok(RegistryError::StakeLocked)),
+        reputation.withdraw_locked_until,
+        env.ledger().sequence() + SLASH_LOCK_LEDGERS
     );
 }
