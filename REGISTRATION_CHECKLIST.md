@@ -77,17 +77,20 @@ Governance cannot:
 
 - Rewrite your metadata. It can `propose_deactivate` if the metadata is
   misleading, but it does not edit your fields.
-- Transfer your ownership to another key without a `transfer_ownership`
-  call signed by you (or by the admin, which is documented and auditable).
+- Transfer your ownership to another key without a `propose_ownership_transfer`
+  and `accept_ownership` pair signed by you and the new key. An admin can only
+  reassign it through a governance proposal (`propose_admin_transfer`).
 - Drain your stake directly. A slash is a bounded action with a stored
   `reason`; it does not unlock the whole balance.
 
 ## Transferring ownership
 
 If you ever need to move a registration to another key — rotating a signer,
-handing off a project — call `transfer_ownership` as the current owner (or
-have the admin call it, which is public and auditable). There is no recovery
-if you lose the key and the admin is unavailable.
+handing off a project — call `propose_ownership_transfer` as the current owner,
+then `accept_ownership` from the new key. If you lose the key, an admin can
+reassign the registration through `propose_admin_transfer`, which needs the
+admin threshold and the timelock. There is no recovery if you lose the key
+and the admins are unavailable.
 
 ## How to leave
 

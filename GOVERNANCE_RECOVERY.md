@@ -88,8 +88,8 @@ proposals simply never reach the threshold.
   threshold. They never will.
 
 The legacy single-admin `Admin` key that `__constructor` also writes is not a
-recovery path. It is only an additional authorization accepted by
-`transfer_ownership` and is not consulted for proposals.
+recovery path. It grants no authority: no entrypoint accepts it, and proposals
+consult only the admin set.
 
 ## Recommended key management
 
