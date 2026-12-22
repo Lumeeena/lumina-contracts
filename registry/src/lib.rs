@@ -3037,7 +3037,8 @@ impl LuminaRegistry {
         );
 
         Self::set_stake_of_staker(&env, &contract_id, &staker, 0);
-        let remaining = Self::stake_of(&env, &contract_id) - staked;
+        let total_before = Self::stake_of(&env, &contract_id);
+        let remaining = total_before - staked;
         Self::set_stake(&env, &contract_id, remaining);
         if remaining == 0 {
             env.storage()
@@ -3071,12 +3072,14 @@ impl LuminaRegistry {
             .instance()
             .get(&DataKey::MinimumStake)
             .unwrap_or(0);
-        if minimum > 0 && staked >= minimum {
+        // Compare the registration's total, not this staker's share: other
+        // stakers can keep it at or over the minimum (#429).
+        if minimum > 0 && total_before >= minimum && remaining < minimum {
             env.events().publish(
                 (Symbol::new(&env, "stake_crossed_minimum"),),
                 (
                     contract_id.clone(),
-                    0i128,
+                    remaining,
                     minimum,
                     Symbol::new(&env, "below"),
                 ),
@@ -3352,7 +3355,10 @@ impl LuminaRegistry {
     ///
     /// - `stake` lifts a registration's total to the minimum or over (`above`);
     /// - a slash takes that total from the minimum or over to under it (`below`);
-    /// - `withdraw_stake` returns at least the minimum to one staker (`below`).
+    /// - `withdraw_stake` takes that total from the minimum or over to under
+    ///   it (`below`).
+    ///
+    /// The payload carries the registration's total after the change.
     ///
     /// Changing the minimum does not emit it for existing registrations.
     ///
