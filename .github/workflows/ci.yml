@@ -93,7 +93,7 @@ jobs:
         with:
           toolchain: ${{ steps.pin.outputs.channel }}
           components: clippy, rustfmt
-          targets: wasm32v1-none, wasm32-unknown-unknown
+          targets: wasm32v1-none
       # The registry is re-downloaded on every job without this; the cache key
       # follows Cargo.lock so a dependency change re-fetches exactly once.
       - name: Cache the cargo registry
@@ -107,11 +107,13 @@ jobs:
           key: ${{ runner.os }}-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-cargo-registry-
-      # Both wasm targets, not just the one we ship: `make test` loads the
-      # artifacts of both into the Soroban host, so a target whose output the
-      # host refuses (reference types on wasm32-unknown-unknown, README
-      # "Build & test") fails here instead of at deploy time.
-      - name: Build both wasm targets
+      # soroban-sdk 30 refuses to build a contract without the stellar CLI,
+      # so the shipped wasm is built with `stellar contract build`.
+      - name: Install system libraries for stellar-cli
+        run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev libudev-dev libusb-1.0-0-dev pkg-config
+      - name: Install stellar-cli
+        run: cargo install stellar-cli --version 30.1.0 --locked
+      - name: Build wasm
         run: make wasm-both
       # Runs formatting, lint, wasm build, and the full test suite.
       - run: make check
@@ -124,8 +126,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32v1-none
+      # soroban-sdk 30 refuses to build a contract without the stellar CLI,
+      # so the shipped wasm is built with `stellar contract build`.
+      - name: Install system libraries for stellar-cli
+        run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev libudev-dev libusb-1.0-0-dev pkg-config
+      - name: Install stellar-cli
+        run: cargo install stellar-cli --version 30.1.0 --locked
       - name: Build wasm
-        run: cargo build --release --target wasm32v1-none -p lumina-registry
+        run: stellar contract build --package lumina-registry
       - name: Check wasm size budget
         run: |
           wasm=target/wasm32v1-none/release/lumina_registry.wasm

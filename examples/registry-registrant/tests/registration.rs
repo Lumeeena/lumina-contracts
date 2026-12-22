@@ -271,17 +271,18 @@ fn deployment_emits_event() {
 
     let example = f.deploy_example("Protocol", "Description", &[Category::DeFi]);
 
-    // Check that the contract emitted its deployment event
+    // The example emits one `contract_deployed` event with a single topic.
     let events = f.env.events().all();
-    let contract_events: std::vec::Vec<_> = events.iter().filter(|e| e.0 == example).collect();
+    let contract_events: std::vec::Vec<_> = events
+        .filter_by_contract(&example)
+        .events()
+        .iter()
+        .cloned()
+        .collect();
 
-    // Should have emitted at least one event from the example contract
     assert!(!contract_events.is_empty());
-
-    // The last event should be our custom "contract_deployed" event
-    let last_event = contract_events.last().unwrap();
-    let topics: Vec<soroban_sdk::Val> = last_event.1.clone();
-
-    // Verify the event topic matches
+    let topics = match &contract_events.last().unwrap().body {
+        soroban_sdk::xdr::ContractEventBody::V0(body) => body.topics.clone(),
+    };
     assert_eq!(topics.len(), 1);
 }

@@ -8,7 +8,7 @@
 //! report that remaining total, not the withdrawer's share and not zero.
 
 use soroban_sdk::testutils::{Address as _, Events, Ledger};
-use soroban_sdk::{token, Address, Env, String, Symbol, TryFromVal, Vec};
+use soroban_sdk::{token, xdr, Address, Env, IntoVal, String, Symbol, TryFromVal, Val, Vec};
 
 use lumina_registry::{Category, LuminaRegistry, LuminaRegistryClient, TIMELOCK_LEDGERS};
 
@@ -83,25 +83,47 @@ fn deactivate(env: &Env, client: &LuminaRegistryClient, owner: &Address, target:
     advance_ledger(env, TIMELOCK_LEDGERS * 4);
 }
 
-/// Every `stake_crossed_minimum` payload the last invocation published.
-fn crossings(
-    env: &Env,
-    client: &LuminaRegistryClient,
-) -> std::vec::Vec<(Address, i128, i128, Symbol)> {
-    let topic = Symbol::new(env, "stake_crossed_minimum");
+/// Every `stake_crossed_minimum` event the last invocation emitted by `client`.
+fn crossings(env: &Env, client: &LuminaRegistryClient) -> std::vec::Vec<xdr::ContractEvent> {
+    let topic = xdr::ScVal::try_from_val(env, &Symbol::new(env, "stake_crossed_minimum")).unwrap();
     env.events()
         .all()
+        .filter_by_contract(&client.address)
+        .events()
         .iter()
-        .filter(|(emitter, topics, _)| {
-            *emitter == client.address
-                && topics.len() == 1
-                && topics
-                    .get(0)
-                    .and_then(|t| Symbol::try_from_val(env, &t).ok())
-                    == Some(topic.clone())
+        .filter(|event| match &event.body {
+            xdr::ContractEventBody::V0(body) => body.topics.first() == Some(&topic),
         })
-        .map(|(_, _, data)| <(Address, i128, i128, Symbol)>::try_from_val(env, &data).unwrap())
+        .cloned()
         .collect()
+}
+
+/// The XDR form of a `stake_crossed_minimum` event for `target`, built from
+/// literal values so the payload order is pinned here, not by the contract.
+fn crossed_event(
+    env: &Env,
+    emitter: &Address,
+    target: &Address,
+    staked: i128,
+    minimum: i128,
+    direction: &str,
+) -> xdr::ContractEvent {
+    let contract_id = match xdr::ScVal::try_from_val(env, &emitter.to_val()).unwrap() {
+        xdr::ScVal::Address(xdr::ScAddress::Contract(id)) => id,
+        other => panic!("expected a contract address, got {other:?}"),
+    };
+    let topics: Vec<Val> =
+        Vec::from_array(env, [Symbol::new(env, "stake_crossed_minimum").to_val()]);
+    let data: Val = (target.clone(), staked, minimum, Symbol::new(env, direction)).into_val(env);
+    xdr::ContractEvent {
+        ext: xdr::ExtensionPoint::V0,
+        type_: xdr::ContractEventType::Contract,
+        contract_id: Some(contract_id),
+        body: xdr::ContractEventBody::V0(xdr::ContractEventV0 {
+            topics: topics.into(),
+            data: xdr::ScVal::try_from_val(env, &data).unwrap(),
+        }),
+    }
 }
 
 #[test]
@@ -119,7 +141,14 @@ fn withdrawal_below_minimum_reports_remaining_total() {
     assert_eq!(client.withdraw_stake(&owner, &target), 600);
     assert_eq!(
         crossings(&env, &client),
-        [(target.clone(), 600, MINIMUM, Symbol::new(&env, "below"))],
+        [crossed_event(
+            &env,
+            &client.address,
+            &target,
+            600,
+            MINIMUM,
+            "below"
+        )],
     );
     assert_eq!(client.get_stake(&target), 600);
 }
@@ -166,6 +195,13 @@ fn last_withdrawal_reports_a_zero_total() {
     assert_eq!(client.withdraw_stake(&owner, &target), 1_500);
     assert_eq!(
         crossings(&env, &client),
-        [(target.clone(), 0, MINIMUM, Symbol::new(&env, "below"))],
+        [crossed_event(
+            &env,
+            &client.address,
+            &target,
+            0,
+            MINIMUM,
+            "below"
+        )],
     );
 }

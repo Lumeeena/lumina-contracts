@@ -99,6 +99,9 @@ use soroban_sdk::{
 extern crate alloc;
 
 mod access_control;
+mod events;
+
+use events::*;
 
 // ─── Version ───────────────────────────────────────────────────────────────
 
@@ -1176,15 +1179,13 @@ impl LuminaRegistry {
         let action_count = actions.len();
         let proposal_id =
             Self::create_proposal(&env, proposer.clone(), ProposalAction::Batch(actions))?;
-        env.events().publish(
-            (Symbol::new(&env, "proposal_proposed"),),
-            (
-                proposal_id,
-                proposer,
-                Symbol::new(&env, "batch"),
-                action_count,
-            ),
-        );
+        ProposalBatch {
+            proposal_id,
+            proposer,
+            kind: Symbol::new(&env, "batch"),
+            action_count,
+        }
+        .publish(&env);
         Ok(proposal_id)
     }
 
@@ -1214,15 +1215,13 @@ impl LuminaRegistry {
             ProposalAction::Deactivate(contract_id.clone()),
         )?;
 
-        env.events().publish(
-            (Symbol::new(&env, "proposal_proposed"),),
-            (
-                proposal_id,
-                proposer,
-                Symbol::new(&env, "deactivate"),
-                contract_id,
-            ),
-        );
+        ProposalDeactivate {
+            proposal_id,
+            proposer,
+            kind: Symbol::new(&env, "deactivate"),
+            contract_id,
+        }
+        .publish(&env);
 
         Ok(proposal_id)
     }
@@ -1255,15 +1254,13 @@ impl LuminaRegistry {
             ProposalAction::AdminTransfer(contract_id.clone(), new_owner.clone()),
         )?;
 
-        env.events().publish(
-            (Symbol::new(&env, "proposal_proposed"),),
-            (
-                proposal_id,
-                proposer,
-                Symbol::new(&env, "admin_transfer"),
-                (contract_id, new_owner),
-            ),
-        );
+        ProposalAdminTransfer {
+            proposal_id,
+            proposer,
+            kind: Symbol::new(&env, "admin_transfer"),
+            transfer: (contract_id, new_owner),
+        }
+        .publish(&env);
 
         Ok(proposal_id)
     }
@@ -1288,15 +1285,13 @@ impl LuminaRegistry {
             ProposalAction::AddAdmin(new_admin.clone()),
         )?;
 
-        env.events().publish(
-            (Symbol::new(&env, "proposal_proposed"),),
-            (
-                proposal_id,
-                proposer,
-                Symbol::new(&env, "add_admin"),
-                new_admin,
-            ),
-        );
+        ProposalAddAdmin {
+            proposal_id,
+            proposer,
+            kind: Symbol::new(&env, "add_admin"),
+            admin: new_admin,
+        }
+        .publish(&env);
 
         Ok(proposal_id)
     }
@@ -1321,15 +1316,13 @@ impl LuminaRegistry {
             ProposalAction::RemoveAdmin(admin_to_remove.clone()),
         )?;
 
-        env.events().publish(
-            (Symbol::new(&env, "proposal_proposed"),),
-            (
-                proposal_id,
-                proposer,
-                Symbol::new(&env, "remove_admin"),
-                admin_to_remove,
-            ),
-        );
+        ProposalRemoveAdmin {
+            proposal_id,
+            proposer,
+            kind: Symbol::new(&env, "remove_admin"),
+            admin: admin_to_remove,
+        }
+        .publish(&env);
 
         Ok(proposal_id)
     }
@@ -1363,15 +1356,13 @@ impl LuminaRegistry {
             ProposalAction::ChangeThreshold(new_threshold),
         )?;
 
-        env.events().publish(
-            (Symbol::new(&env, "proposal_proposed"),),
-            (
-                proposal_id,
-                proposer,
-                Symbol::new(&env, "change_threshold"),
-                new_threshold,
-            ),
-        );
+        ProposalChangeThreshold {
+            proposal_id,
+            proposer,
+            kind: Symbol::new(&env, "change_threshold"),
+            threshold: new_threshold,
+        }
+        .publish(&env);
 
         Ok(proposal_id)
     }
@@ -1392,15 +1383,13 @@ impl LuminaRegistry {
             ProposalAction::Upgrade(new_wasm_hash.clone()),
         )?;
 
-        env.events().publish(
-            (Symbol::new(&env, "proposal_proposed"),),
-            (
-                proposal_id,
-                proposer,
-                Symbol::new(&env, "upgrade"),
-                new_wasm_hash,
-            ),
-        );
+        ProposalUpgrade {
+            proposal_id,
+            proposer,
+            kind: Symbol::new(&env, "upgrade"),
+            wasm_hash: new_wasm_hash,
+        }
+        .publish(&env);
 
         Ok(proposal_id)
     }
@@ -1467,15 +1456,13 @@ impl LuminaRegistry {
             ProposalAction::ConfigureStaking(token.clone(), treasury.clone()),
         )?;
 
-        env.events().publish(
-            (Symbol::new(&env, "proposal_proposed"),),
-            (
-                proposal_id,
-                proposer,
-                Symbol::new(&env, "configure_staking"),
-                token,
-            ),
-        );
+        ProposalConfigureStaking {
+            proposal_id,
+            proposer,
+            kind: Symbol::new(&env, "configure_staking"),
+            token,
+        }
+        .publish(&env);
 
         Ok(proposal_id)
     }
@@ -1513,15 +1500,13 @@ impl LuminaRegistry {
             ProposalAction::SetVerified(contract_id.clone(), verified),
         )?;
 
-        env.events().publish(
-            (Symbol::new(&env, "proposal_proposed"),),
-            (
-                proposal_id,
-                proposer,
-                Symbol::new(&env, "set_verified"),
-                contract_id,
-            ),
-        );
+        ProposalSetVerified {
+            proposal_id,
+            proposer,
+            kind: Symbol::new(&env, "set_verified"),
+            contract_id,
+        }
+        .publish(&env);
 
         Ok(proposal_id)
     }
@@ -1544,15 +1529,13 @@ impl LuminaRegistry {
             ProposalAction::MigrateCategory(from, to),
         )?;
 
-        env.events().publish(
-            (Symbol::new(&env, "proposal_proposed"),),
-            (
-                proposal_id,
-                proposer,
-                Symbol::new(&env, "migrate_category"),
-                (from, to),
-            ),
-        );
+        ProposalMigrateCategory {
+            proposal_id,
+            proposer,
+            kind: Symbol::new(&env, "migrate_category"),
+            categories: (from, to),
+        }
+        .publish(&env);
 
         Ok(proposal_id)
     }
@@ -1589,15 +1572,13 @@ impl LuminaRegistry {
             ProposalAction::Slash(contract_id.clone(), amount, reason.clone()),
         )?;
 
-        env.events().publish(
-            (Symbol::new(&env, "proposal_proposed"),),
-            (
-                proposal_id,
-                proposer,
-                Symbol::new(&env, "slash"),
-                (contract_id, amount, reason),
-            ),
-        );
+        ProposalSlash {
+            proposal_id,
+            proposer,
+            kind: Symbol::new(&env, "slash"),
+            slash: (contract_id, amount, reason),
+        }
+        .publish(&env);
 
         Ok(proposal_id)
     }
@@ -1617,15 +1598,13 @@ impl LuminaRegistry {
             proposer.clone(),
             ProposalAction::SetAllowlistEnabled(enabled),
         )?;
-        env.events().publish(
-            (Symbol::new(&env, "proposal_proposed"),),
-            (
-                proposal_id,
-                proposer,
-                Symbol::new(&env, "set_allowlist"),
-                enabled,
-            ),
-        );
+        ProposalSetAllowlist {
+            proposal_id,
+            proposer,
+            kind: Symbol::new(&env, "set_allowlist"),
+            enabled,
+        }
+        .publish(&env);
         Ok(proposal_id)
     }
 
@@ -1644,15 +1623,13 @@ impl LuminaRegistry {
             proposer.clone(),
             ProposalAction::SetAllowlisted(owner.clone(), allowed),
         )?;
-        env.events().publish(
-            (Symbol::new(&env, "proposal_proposed"),),
-            (
-                proposal_id,
-                proposer,
-                Symbol::new(&env, "set_allowlisted"),
-                (owner, allowed),
-            ),
-        );
+        ProposalSetAllowlisted {
+            proposal_id,
+            proposer,
+            kind: Symbol::new(&env, "set_allowlisted"),
+            allowlisted: (owner, allowed),
+        }
+        .publish(&env);
         Ok(proposal_id)
     }
 
@@ -1678,15 +1655,13 @@ impl LuminaRegistry {
             proposer.clone(),
             ProposalAction::ConfigureRegistrationRateLimit(limit, window_ledgers),
         )?;
-        env.events().publish(
-            (Symbol::new(&env, "proposal_proposed"),),
-            (
-                proposal_id,
-                proposer,
-                Symbol::new(&env, "configure_rate_limit"),
-                (limit, window_ledgers),
-            ),
-        );
+        ProposalConfigureRateLimit {
+            proposal_id,
+            proposer,
+            kind: Symbol::new(&env, "configure_rate_limit"),
+            rate_limit: (limit, window_ledgers),
+        }
+        .publish(&env);
         Ok(proposal_id)
     }
 
@@ -1707,15 +1682,13 @@ impl LuminaRegistry {
             proposer.clone(),
             ProposalAction::SetRegistrationFee(fee),
         )?;
-        env.events().publish(
-            (Symbol::new(&env, "proposal_proposed"),),
-            (
-                proposal_id,
-                proposer,
-                Symbol::new(&env, "set_registration_fee"),
-                fee,
-            ),
-        );
+        ProposalSetRegistrationFee {
+            proposal_id,
+            proposer,
+            kind: Symbol::new(&env, "set_registration_fee"),
+            fee,
+        }
+        .publish(&env);
         Ok(proposal_id)
     }
 
@@ -1746,15 +1719,13 @@ impl LuminaRegistry {
             proposer.clone(),
             ProposalAction::SetProposalDeposit(amount),
         )?;
-        env.events().publish(
-            (Symbol::new(&env, "proposal_proposed"),),
-            (
-                proposal_id,
-                proposer,
-                Symbol::new(&env, "set_proposal_deposit"),
-                amount,
-            ),
-        );
+        ProposalSetProposalDeposit {
+            proposal_id,
+            proposer,
+            kind: Symbol::new(&env, "set_proposal_deposit"),
+            amount,
+        }
+        .publish(&env);
         Ok(proposal_id)
     }
 
@@ -1790,10 +1761,12 @@ impl LuminaRegistry {
         env.storage()
             .instance()
             .remove(&DataKey::ProposalDepositPaid(proposal_id));
-        env.events().publish(
-            (Symbol::new(&env, "proposal_deposit_forfeited"),),
-            (proposal_id, treasury, record.amount),
-        );
+        ProposalDepositForfeited {
+            proposal_id,
+            treasury,
+            amount: record.amount,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -1822,15 +1795,13 @@ impl LuminaRegistry {
             proposer.clone(),
             ProposalAction::ConfigureMinimumStake(minimum),
         )?;
-        env.events().publish(
-            (Symbol::new(&env, "proposal_proposed"),),
-            (
-                proposal_id,
-                proposer,
-                Symbol::new(&env, "configure_minimum_stake"),
-                minimum,
-            ),
-        );
+        ProposalConfigureMinimumStake {
+            proposal_id,
+            proposer,
+            kind: Symbol::new(&env, "configure_minimum_stake"),
+            minimum,
+        }
+        .publish(&env);
         Ok(proposal_id)
     }
 
@@ -1851,15 +1822,13 @@ impl LuminaRegistry {
             proposer.clone(),
             ProposalAction::WithdrawFromTreasury(amount),
         )?;
-        env.events().publish(
-            (Symbol::new(&env, "proposal_proposed"),),
-            (
-                proposal_id,
-                proposer,
-                Symbol::new(&env, "withdraw_from_treasury"),
-                amount,
-            ),
-        );
+        ProposalWithdrawFromTreasury {
+            proposal_id,
+            proposer,
+            kind: Symbol::new(&env, "withdraw_from_treasury"),
+            amount,
+        }
+        .publish(&env);
         Ok(proposal_id)
     }
 
@@ -1874,15 +1843,13 @@ impl LuminaRegistry {
         access_control::assert_admin(&admins, &proposer)?;
         let proposal_id =
             Self::create_proposal(&env, proposer.clone(), ProposalAction::SetPaused(paused))?;
-        env.events().publish(
-            (Symbol::new(&env, "proposal_proposed"),),
-            (
-                proposal_id,
-                proposer,
-                Symbol::new(&env, "set_paused"),
-                paused,
-            ),
-        );
+        ProposalSetPaused {
+            proposal_id,
+            proposer,
+            kind: Symbol::new(&env, "set_paused"),
+            paused,
+        }
+        .publish(&env);
         Ok(proposal_id)
     }
 
@@ -1912,16 +1879,14 @@ impl LuminaRegistry {
             proposer.clone(),
             ProposalAction::SetAdminWeight(admin.clone(), weight),
         )?;
-        env.events().publish(
-            (Symbol::new(&env, "proposal_proposed"),),
-            (
-                proposal_id,
-                proposer,
-                Symbol::new(&env, "set_admin_weight"),
-                admin,
-                weight,
-            ),
-        );
+        ProposalSetAdminWeight {
+            proposal_id,
+            proposer,
+            kind: Symbol::new(&env, "set_admin_weight"),
+            admin,
+            weight,
+        }
+        .publish(&env);
         Ok(proposal_id)
     }
 
@@ -1961,19 +1926,24 @@ impl LuminaRegistry {
         // contribute 1, so pre-weighting deployments behave as before.
         let weight = Self::approval_weight(&env, &proposal.approvals);
 
-        env.events().publish(
-            (Symbol::new(&env, "proposal_approved"),),
-            (proposal_id, admin.clone(), weight, threshold),
-        );
+        ProposalApproved {
+            proposal_id,
+            admin: admin.clone(),
+            weight,
+            threshold,
+        }
+        .publish(&env);
 
         // Transition to ready when threshold is first reached.
         if proposal.ready_at == u32::MAX && weight >= threshold {
             proposal.ready_at = env.ledger().sequence();
             let executable_from = proposal.ready_at + TIMELOCK_LEDGERS;
-            env.events().publish(
-                (Symbol::new(&env, "proposal_ready"),),
-                (proposal_id, proposal.ready_at, executable_from),
-            );
+            ProposalReady {
+                proposal_id,
+                ready_at: proposal.ready_at,
+                executable_from,
+            }
+            .publish(&env);
         }
 
         Self::save_proposal(&env, &proposal);
@@ -2035,10 +2005,12 @@ impl LuminaRegistry {
         // with every other side effect.
         Self::refund_proposal_deposit(&env, proposal_id, &proposal.proposer);
 
-        env.events().publish(
-            (Symbol::new(&env, "proposal_executed"),),
-            (proposal_id, current, executor),
-        );
+        ProposalExecuted {
+            proposal_id,
+            current,
+            executor,
+        }
+        .publish(&env);
 
         Ok(())
     }
@@ -2087,10 +2059,11 @@ impl LuminaRegistry {
             Self::decrement_active_counts(&env, &categories);
         }
 
-        env.events().publish(
-            (Symbol::new(&env, "contract_deactivated"),),
-            (contract_id, caller),
-        );
+        ContractDeactivated {
+            contract_id,
+            caller,
+        }
+        .publish(&env);
 
         Ok(())
     }
@@ -2248,10 +2221,7 @@ impl LuminaRegistry {
             .instance()
             .set(&DataKey::ContractCount, &count.saturating_sub(1));
 
-        env.events().publish(
-            (Symbol::new(&env, "contract_deregistered"),),
-            (contract_id, owner),
-        );
+        ContractDeregistered { contract_id, owner }.publish(&env);
 
         Ok(())
     }
@@ -2290,8 +2260,7 @@ impl LuminaRegistry {
             Self::set_category_index(&env, &category, &live);
         }
 
-        env.events()
-            .publish((Symbol::new(&env, "category_pruned"),), (category, removed));
+        CategoryPruned { category, removed }.publish(&env);
 
         removed
     }
@@ -2324,8 +2293,7 @@ impl LuminaRegistry {
             Self::set_all_contracts_index(&env, &live);
         }
 
-        env.events()
-            .publish((Symbol::new(&env, "all_contracts_pruned"),), (removed,));
+        AllContractsPruned { removed }.publish(&env);
 
         removed
     }
@@ -2460,10 +2428,13 @@ impl LuminaRegistry {
         Self::index_categories(&env, &contract_id, &categories);
         Self::increment_active_counts(&env, &categories);
 
-        env.events().publish(
-            (Symbol::new(&env, "contract_registered"),),
-            (contract_id, owner, name, categories),
-        );
+        ContractRegistered {
+            contract_id,
+            owner,
+            name,
+            categories,
+        }
+        .publish(&env);
 
         Ok(())
     }
@@ -2590,15 +2561,13 @@ impl LuminaRegistry {
             Self::index_categories(&env, &entry.contract_id, &categories);
             Self::increment_active_counts(&env, &categories);
 
-            env.events().publish(
-                (Symbol::new(&env, "contract_registered"),),
-                (
-                    entry.contract_id.clone(),
-                    owner.clone(),
-                    entry.name.clone(),
-                    categories,
-                ),
-            );
+            ContractRegistered {
+                contract_id: entry.contract_id.clone(),
+                owner: owner.clone(),
+                name: entry.name.clone(),
+                categories,
+            }
+            .publish(&env);
         }
 
         Ok(())
@@ -2660,10 +2629,12 @@ impl LuminaRegistry {
             }
         }
 
-        env.events().publish(
-            (Symbol::new(&env, "categories_updated"),),
-            (contract_id, owner, categories),
-        );
+        CategoriesUpdated {
+            contract_id,
+            owner,
+            categories,
+        }
+        .publish(&env);
 
         Ok(())
     }
@@ -2709,10 +2680,12 @@ impl LuminaRegistry {
 
         Self::store_tags(&env, &contract_id, &tags);
 
-        env.events().publish(
-            (Symbol::new(&env, "tags_updated"),),
-            (contract_id, owner, tags.len()),
-        );
+        TagsUpdated {
+            contract_id,
+            owner,
+            count: tags.len(),
+        }
+        .publish(&env);
 
         Ok(())
     }
@@ -2763,10 +2736,11 @@ impl LuminaRegistry {
         env.storage().persistent().set(&key, &replacement);
         Self::extend_persistent_ttl(&env, &key);
 
-        env.events().publish(
-            (Symbol::new(&env, "superseded_by"),),
-            (contract_id, replacement),
-        );
+        SupersededBy {
+            contract_id,
+            replacement,
+        }
+        .publish(&env);
 
         Ok(())
     }
@@ -2819,10 +2793,12 @@ impl LuminaRegistry {
                         },
                     );
                     Self::set_attestations(&env, &contract_id, &attestations);
-                    env.events().publish(
-                        (Symbol::new(&env, "attestation_updated"),),
-                        (contract_id, attester, recorded),
-                    );
+                    AttestationUpdated {
+                        contract_id,
+                        attester,
+                        recorded,
+                    }
+                    .publish(&env);
                     return Ok(());
                 }
             }
@@ -2839,10 +2815,12 @@ impl LuminaRegistry {
         });
         Self::set_attestations(&env, &contract_id, &attestations);
 
-        env.events().publish(
-            (Symbol::new(&env, "attestation_added"),),
-            (contract_id, attester, label),
-        );
+        AttestationAdded {
+            contract_id,
+            attester,
+            label,
+        }
+        .publish(&env);
 
         Ok(())
     }
@@ -2882,10 +2860,11 @@ impl LuminaRegistry {
         let remaining = attestations.len();
         Self::set_attestations(&env, &contract_id, &attestations);
 
-        env.events().publish(
-            (Symbol::new(&env, "attestation_revoked"),),
-            (attester, remaining),
-        );
+        AttestationRevoked {
+            attester,
+            remaining,
+        }
+        .publish(&env);
 
         Ok(remaining)
     }
@@ -2932,7 +2911,7 @@ impl LuminaRegistry {
 
         token::Client::new(&env, &token_id).transfer(
             &staker,
-            &env.current_contract_address(),
+            env.current_contract_address(),
             &amount,
         );
 
@@ -2977,21 +2956,22 @@ impl LuminaRegistry {
             .get(&DataKey::MinimumStake)
             .unwrap_or(0);
         if minimum > 0 && old_stake < minimum && staked >= minimum {
-            env.events().publish(
-                (Symbol::new(&env, "stake_crossed_minimum"),),
-                (
-                    contract_id.clone(),
-                    staked,
-                    minimum,
-                    Symbol::new(&env, "above"),
-                ),
-            );
+            StakeCrossedMinimum {
+                contract_id: contract_id.clone(),
+                staked,
+                minimum,
+                direction: Symbol::new(&env, "above"),
+            }
+            .publish(&env);
         }
 
-        env.events().publish(
-            (Symbol::new(&env, "stake_deposited"),),
-            (contract_id, staker, amount, staked),
-        );
+        StakeDeposited {
+            contract_id,
+            staker,
+            amount,
+            staked,
+        }
+        .publish(&env);
 
         Ok(())
     }
@@ -3075,21 +3055,21 @@ impl LuminaRegistry {
         // Compare the registration's total, not this staker's share: other
         // stakers can keep it at or over the minimum (#429).
         if minimum > 0 && total_before >= minimum && remaining < minimum {
-            env.events().publish(
-                (Symbol::new(&env, "stake_crossed_minimum"),),
-                (
-                    contract_id.clone(),
-                    remaining,
-                    minimum,
-                    Symbol::new(&env, "below"),
-                ),
-            );
+            StakeCrossedMinimum {
+                contract_id: contract_id.clone(),
+                staked: remaining,
+                minimum,
+                direction: Symbol::new(&env, "below"),
+            }
+            .publish(&env);
         }
 
-        env.events().publish(
-            (Symbol::new(&env, "stake_withdrawn"),),
-            (contract_id, staker, staked),
-        );
+        StakeWithdrawn {
+            contract_id,
+            staker,
+            staked,
+        }
+        .publish(&env);
 
         Ok(staked)
     }
@@ -3496,10 +3476,12 @@ impl LuminaRegistry {
         // Save updated history
         Self::set_slash_history(&env, &contract_id, &history);
 
-        env.events().publish(
-            (Symbol::new(&env, "slash_response_added"),),
-            (contract_id, slash_index, owner),
-        );
+        SlashResponseAdded {
+            contract_id,
+            slash_index,
+            owner,
+        }
+        .publish(&env);
 
         Ok(())
     }
@@ -3995,20 +3977,24 @@ impl LuminaRegistry {
             .unwrap_or(entry.registered_at + EXPIRY_LEDGERS);
 
         if current_ledger > current_expiry {
-            env.events().publish(
-                (Symbol::new(&env, "contract_expired"),),
-                (contract_id.clone(), owner.clone(), current_expiry),
-            );
+            ContractExpired {
+                contract_id: contract_id.clone(),
+                owner: owner.clone(),
+                current_expiry,
+            }
+            .publish(&env);
         }
 
         let new_expiry = current_ledger.max(current_expiry) + EXPIRY_LEDGERS;
 
         env.storage().persistent().set(&expiry_key, &new_expiry);
 
-        env.events().publish(
-            (Symbol::new(&env, "contract_renewed"),),
-            (contract_id, owner, new_expiry),
-        );
+        ContractRenewed {
+            contract_id,
+            owner,
+            new_expiry,
+        }
+        .publish(&env);
 
         Ok(())
     }
@@ -4084,10 +4070,12 @@ impl LuminaRegistry {
             .persistent()
             .set(&DataKey::Contract(contract_id.clone()), &entry);
 
-        env.events().publish(
-            (Symbol::new(&env, "metadata_updated"),),
-            (contract_id, owner, name),
-        );
+        MetadataUpdated {
+            contract_id,
+            owner,
+            name,
+        }
+        .publish(&env);
 
         Ok(())
     }
@@ -4161,10 +4149,7 @@ impl LuminaRegistry {
                 .remove(&DataKey::MetadataUri(contract_id.clone()));
         }
 
-        env.events().publish(
-            (Symbol::new(&env, "metadata_uri_updated"),),
-            (contract_id, owner),
-        );
+        MetadataUriUpdated { contract_id, owner }.publish(&env);
 
         Ok(())
     }
@@ -4186,10 +4171,12 @@ impl LuminaRegistry {
         env.storage().persistent().set(&key, &new_owner);
         Self::extend_persistent_ttl(&env, &key);
 
-        env.events().publish(
-            (Symbol::new(&env, "ownership_transfer_proposed"),),
-            (contract_id, owner, new_owner),
-        );
+        OwnershipTransferProposed {
+            contract_id,
+            owner,
+            new_owner,
+        }
+        .publish(&env);
 
         Ok(())
     }
@@ -4229,10 +4216,7 @@ impl LuminaRegistry {
         }
         env.storage().persistent().remove(&key);
 
-        env.events().publish(
-            (Symbol::new(&env, "ownership_transfer_canceled"),),
-            (contract_id, owner),
-        );
+        OwnershipTransferCanceled { contract_id, owner }.publish(&env);
 
         Ok(())
     }
@@ -4276,10 +4260,12 @@ impl LuminaRegistry {
             .persistent()
             .set(&DataKey::Contract(contract_id.clone()), &entry);
 
-        env.events().publish(
-            (Symbol::new(env, "ownership_transferred"),),
-            (contract_id, previous_owner, new_owner),
-        );
+        OwnershipTransferred {
+            contract_id,
+            previous_owner,
+            new_owner,
+        }
+        .publish(env);
     }
 
     fn superseded_by_of(env: &Env, contract_id: &Address) -> Option<Address> {
@@ -4597,7 +4583,7 @@ impl LuminaRegistry {
             let (token_id, _) = Self::staking_config(env)?;
             token::Client::new(env, &token_id).transfer(
                 &proposer,
-                &env.current_contract_address(),
+                env.current_contract_address(),
                 &deposit,
             );
             env.storage().instance().set(
@@ -4678,10 +4664,12 @@ impl LuminaRegistry {
         env.storage()
             .instance()
             .remove(&DataKey::ProposalDepositPaid(proposal_id));
-        env.events().publish(
-            (Symbol::new(env, "proposal_deposit_refunded"),),
-            (proposal_id, proposer.clone(), record.amount),
-        );
+        ProposalDepositRefunded {
+            proposal_id,
+            proposer: proposer.clone(),
+            amount: record.amount,
+        }
+        .publish(env);
     }
 
     fn validate_batch(actions: &Vec<ProposalAction>) -> Result<(), RegistryError> {
@@ -4715,10 +4703,11 @@ impl LuminaRegistry {
                 env.storage()
                     .persistent()
                     .set(&DataKey::Contract(contract_id.clone()), &entry);
-                env.events().publish(
-                    (Symbol::new(env, "contract_deactivated"),),
-                    (contract_id.clone(), Symbol::new(env, "governance")),
-                );
+                ContractDeactivatedByGovernance {
+                    contract_id: contract_id.clone(),
+                    caller: Symbol::new(env, "governance"),
+                }
+                .publish(env);
             }
             ProposalAction::AdminTransfer(contract_id, new_owner) => {
                 let entry: ContractEntry = env
@@ -4730,12 +4719,15 @@ impl LuminaRegistry {
             }
             ProposalAction::Upgrade(new_wasm_hash) => {
                 env.deployer()
-                    .update_current_contract_wasm(new_wasm_hash.clone());
+                    .update_current_contract(soroban_sdk::ContractExecutable::Wasm(
+                        new_wasm_hash.clone(),
+                    ));
                 // The version being replaced, deliberately — see `upgrade`.
-                env.events().publish(
-                    (Symbol::new(env, "registry_upgraded"),),
-                    (new_wasm_hash.clone(), CONTRACT_VERSION),
-                );
+                RegistryUpgraded {
+                    new_wasm_hash: new_wasm_hash.clone(),
+                    version: CONTRACT_VERSION,
+                }
+                .publish(env);
             }
             ProposalAction::AddAdmin(new_admin) => {
                 let mut admins = Self::admin_index(env);
@@ -4743,8 +4735,10 @@ impl LuminaRegistry {
                     admins.push_back(new_admin.clone());
                     env.storage().instance().set(&DataKey::Admins, &admins);
                 }
-                env.events()
-                    .publish((Symbol::new(env, "admin_added"),), (new_admin.clone(),));
+                AdminAdded {
+                    admin: new_admin.clone(),
+                }
+                .publish(env);
             }
             ProposalAction::RemoveAdmin(admin_to_remove) => {
                 let mut admins = Self::admin_index(env);
@@ -4780,10 +4774,10 @@ impl LuminaRegistry {
                 env.storage()
                     .instance()
                     .remove(&DataKey::AdminWeight(admin_to_remove.clone()));
-                env.events().publish(
-                    (Symbol::new(env, "admin_removed"),),
-                    (admin_to_remove.clone(),),
-                );
+                AdminRemoved {
+                    admin: admin_to_remove.clone(),
+                }
+                .publish(env);
             }
             ProposalAction::ChangeThreshold(new_threshold) => {
                 // Under weighted voting (#247) the threshold is a minimum
@@ -4795,8 +4789,10 @@ impl LuminaRegistry {
                 env.storage()
                     .instance()
                     .set(&DataKey::Threshold, new_threshold);
-                env.events()
-                    .publish((Symbol::new(env, "threshold_changed"),), (*new_threshold,));
+                ThresholdChanged {
+                    threshold: *new_threshold,
+                }
+                .publish(env);
             }
             ProposalAction::ConfigureStaking(token_id, treasury) => {
                 let prev_token: Option<Address> =
@@ -4829,15 +4825,13 @@ impl LuminaRegistry {
                 }
                 env.storage().instance().set(&DataKey::StakeToken, token_id);
                 env.storage().instance().set(&DataKey::Treasury, treasury);
-                env.events().publish(
-                    (Symbol::new(env, "staking_configured"),),
-                    (
-                        prev_token,
-                        prev_treasury,
-                        token_id.clone(),
-                        treasury.clone(),
-                    ),
-                );
+                StakingConfigured {
+                    prev_token,
+                    prev_treasury,
+                    token: token_id.clone(),
+                    treasury: treasury.clone(),
+                }
+                .publish(env);
             }
             ProposalAction::SetVerified(contract_id, verified) => {
                 if !env
@@ -4874,10 +4868,11 @@ impl LuminaRegistry {
                         .set(&DataKey::VerifiedCount, &count.saturating_sub(1));
                 }
 
-                env.events().publish(
-                    (Symbol::new(env, "verification_set"),),
-                    (contract_id.clone(), *verified),
-                );
+                VerificationSet {
+                    contract_id: contract_id.clone(),
+                    verified: *verified,
+                }
+                .publish(env);
             }
             ProposalAction::Slash(contract_id, amount, reason) => {
                 Self::validate_positive_amount(*amount)?;
@@ -4958,15 +4953,13 @@ impl LuminaRegistry {
                     .get(&DataKey::MinimumStake)
                     .unwrap_or(0);
                 if minimum > 0 && staked >= minimum && new_stake < minimum {
-                    env.events().publish(
-                        (Symbol::new(env, "stake_crossed_minimum"),),
-                        (
-                            contract_id.clone(),
-                            new_stake,
-                            minimum,
-                            Symbol::new(env, "below"),
-                        ),
-                    );
+                    StakeCrossedMinimum {
+                        contract_id: contract_id.clone(),
+                        staked: new_stake,
+                        minimum,
+                        direction: Symbol::new(env, "below"),
+                    }
+                    .publish(env);
                 }
 
                 let slashed_at = env.ledger().sequence();
@@ -4985,24 +4978,27 @@ impl LuminaRegistry {
                 // before a second slash can clear the timelock.
                 Self::set_withdraw_locked_until(env, contract_id, slashed_at + SLASH_LOCK_LEDGERS);
 
-                env.events().publish(
-                    (Symbol::new(env, "stake_slashed"),),
-                    (contract_id.clone(), *amount, reason.clone(), treasury),
-                );
+                StakeSlashed {
+                    contract_id: contract_id.clone(),
+                    amount: *amount,
+                    reason: reason.clone(),
+                    treasury,
+                }
+                .publish(env);
             }
             ProposalAction::SetAllowlistEnabled(enabled) => {
                 env.storage()
                     .instance()
                     .set(&DataKey::AllowlistEnabled, enabled);
-                env.events()
-                    .publish((Symbol::new(env, "allowlist_mode_changed"),), (*enabled,));
+                AllowlistModeChanged { enabled: *enabled }.publish(env);
             }
             ProposalAction::SetAllowlisted(owner, allowed) => {
                 Self::set_allowlisted(env, owner, *allowed);
-                env.events().publish(
-                    (Symbol::new(env, "owner_allowlisted"),),
-                    (owner.clone(), *allowed),
-                );
+                OwnerAllowlisted {
+                    owner: owner.clone(),
+                    allowed: *allowed,
+                }
+                .publish(env);
             }
             ProposalAction::ConfigureRegistrationRateLimit(limit, window) => {
                 if *limit > 0 && (*window == 0 || *window > env.storage().max_ttl()) {
@@ -5014,18 +5010,18 @@ impl LuminaRegistry {
                 env.storage()
                     .instance()
                     .set(&DataKey::RegistrationRateWindow, window);
-                env.events().publish(
-                    (Symbol::new(env, "registration_rate_limit_changed"),),
-                    (*limit, *window),
-                );
+                RegistrationRateLimitChanged {
+                    limit: *limit,
+                    window: *window,
+                }
+                .publish(env);
             }
             ProposalAction::SetRegistrationFee(fee) => {
                 if *fee < 0 {
                     return Err(RegistryError::InvalidAmount);
                 }
                 env.storage().instance().set(&DataKey::RegistrationFee, fee);
-                env.events()
-                    .publish((Symbol::new(env, "registration_fee_set"),), (*fee,));
+                RegistrationFeeSet { fee: *fee }.publish(env);
             }
             // #245
             ProposalAction::SetProposalDeposit(amount) => {
@@ -5042,8 +5038,7 @@ impl LuminaRegistry {
                 env.storage()
                     .instance()
                     .set(&DataKey::ProposalDeposit, amount);
-                env.events()
-                    .publish((Symbol::new(env, "proposal_deposit_set"),), (*amount,));
+                ProposalDepositSet { amount: *amount }.publish(env);
             }
             ProposalAction::ConfigureMinimumStake(minimum) => {
                 if *minimum < 0 {
@@ -5052,8 +5047,7 @@ impl LuminaRegistry {
                 env.storage()
                     .instance()
                     .set(&DataKey::MinimumStake, minimum);
-                env.events()
-                    .publish((Symbol::new(env, "minimum_stake_set"),), (*minimum,));
+                MinimumStakeSet { minimum: *minimum }.publish(env);
             }
             ProposalAction::WithdrawFromTreasury(amount) => {
                 if *amount <= 0 {
@@ -5062,11 +5056,10 @@ impl LuminaRegistry {
                 let (token_id, treasury) = Self::staking_config(env)?;
                 token::Client::new(env, &token_id).transfer(
                     &treasury,
-                    &env.current_contract_address(),
+                    env.current_contract_address(),
                     amount,
                 );
-                env.events()
-                    .publish((Symbol::new(env, "treasury_withdrawn"),), (*amount,));
+                TreasuryWithdrawn { amount: *amount }.publish(env);
             }
             ProposalAction::MigrateCategory(from, to) => {
                 let index = Self::category_index(env, from);
@@ -5077,13 +5070,15 @@ impl LuminaRegistry {
                         Self::index_categories(env, &contract_id, &cats);
                     }
                 }
-                env.events()
-                    .publish((Symbol::new(env, "category_migrated"),), (*from, *to));
+                CategoryMigrated {
+                    from: *from,
+                    to: *to,
+                }
+                .publish(env);
             }
             ProposalAction::SetPaused(paused) => {
                 env.storage().instance().set(&DataKey::Paused, paused);
-                env.events()
-                    .publish((Symbol::new(env, "paused_set"),), (*paused,));
+                PausedSet { paused: *paused }.publish(env);
             }
             ProposalAction::SetAdminWeight(admin, weight) => {
                 if *weight == 0 {
@@ -5096,10 +5091,11 @@ impl LuminaRegistry {
                 env.storage()
                     .instance()
                     .set(&DataKey::AdminWeight(admin.clone()), weight);
-                env.events().publish(
-                    (Symbol::new(env, "admin_weight_set"),),
-                    (admin.clone(), *weight),
-                );
+                AdminWeightSet {
+                    admin: admin.clone(),
+                    weight: *weight,
+                }
+                .publish(env);
             }
         }
         Ok(())
@@ -5531,7 +5527,7 @@ mod test {
         storage::Persistent as _, Address as _, AuthorizedFunction, AuthorizedInvocation, Events,
         Ledger, MockAuth, MockAuthInvoke,
     };
-    use soroban_sdk::{IntoVal, TryFromVal, Val};
+    use soroban_sdk::{xdr, IntoVal, TryFromVal, Val};
 
     // ── Upgrade-path wasm fixtures ──────────────────────────────────────────
 
@@ -7112,25 +7108,42 @@ mod test {
         );
     }
 
-    /// Data of the single `registry_upgraded` event emitted by `contract_id`
-    /// during the last invocation.
-    fn registry_upgraded_data(env: &Env, contract_id: &Address) -> soroban_sdk::Val {
-        let topic = Symbol::new(env, "registry_upgraded");
-        let mut found: Vec<soroban_sdk::Val> = Vec::new(env);
-        for (emitter, topics, data) in env.events().all().iter() {
-            let first = topics
-                .get(0)
-                .and_then(|t| Symbol::try_from_val(env, &t).ok());
-            if &emitter == contract_id && first == Some(topic.clone()) {
-                found.push_back(data);
-            }
+    /// The XDR form of an event `topic` emitted by `emitter` with `data`, built
+    /// the way the host records it. Compare with [`emitted_count`]; the field
+    /// order it pins is the order of the literal tuple the test passes in.
+    fn expected_event(
+        env: &Env,
+        emitter: &Address,
+        topic: &str,
+        data: impl IntoVal<Env, Val>,
+    ) -> xdr::ContractEvent {
+        let topics: Vec<Val> = Vec::from_array(env, [Symbol::new(env, topic).to_val()]);
+        let data = xdr::ScVal::try_from_val(env, &data.into_val(env)).unwrap();
+        let contract_id = match xdr::ScVal::try_from_val(env, &emitter.to_val()).unwrap() {
+            xdr::ScVal::Address(xdr::ScAddress::Contract(id)) => id,
+            other => panic!("expected a contract address, got {other:?}"),
+        };
+        xdr::ContractEvent {
+            ext: xdr::ExtensionPoint::V0,
+            type_: xdr::ContractEventType::Contract,
+            contract_id: Some(contract_id),
+            body: xdr::ContractEventBody::V0(xdr::ContractEventV0 {
+                topics: topics.into(),
+                data,
+            }),
         }
-        assert_eq!(
-            found.len(),
-            1,
-            "expected exactly one registry_upgraded event"
-        );
-        found.get(0).unwrap()
+    }
+
+    /// How many events emitted by the last invocation equal `expected`.
+    /// `events().all()` only covers the most recent invocation, so call this
+    /// before any further contract call.
+    fn emitted_count(env: &Env, expected: &xdr::ContractEvent) -> usize {
+        env.events()
+            .all()
+            .events()
+            .iter()
+            .filter(|e| *e == expected)
+            .count()
     }
 
     // The upgrade event carries the version of the code being *replaced*.
@@ -7146,37 +7159,21 @@ mod test {
 
         let v2_hash = env.deployer().upload_contract_wasm(registry_v2_wasm::WASM);
         govern_upgrade(&env, &client, &admin, &v2_hash);
-        // Read the event before any further call: `events().all()` only
+        // Check the event before any further call: `events().all()` only
         // covers the most recent invocation.
-        let (hash, version): (BytesN<32>, u32) =
-            registry_upgraded_data(&env, &contract_id).into_val(&env);
+        let expected = expected_event(
+            &env,
+            &contract_id,
+            "registry_upgraded",
+            (v2_hash.clone(), replaced),
+        );
+        assert_eq!(emitted_count(&env, &expected), 1);
 
         let incoming = registry_v2_wasm::Client::new(&env, &contract_id).get_version();
         assert_ne!(
             replaced, incoming,
             "fixture must make the two versions distinguishable"
         );
-        assert_eq!(hash, v2_hash);
-        assert_eq!(version, replaced);
-        assert_ne!(version, incoming);
-    }
-
-    /// Data of the single `topic` event emitted by `contract_id` during the
-    /// last invocation, asserting the event carries that topic alone.
-    fn single_event_data(env: &Env, contract_id: &Address, topic: &str) -> Val {
-        let topic_sym = Symbol::new(env, topic);
-        let mut found: Vec<Val> = Vec::new(env);
-        for (emitter, topics, data) in env.events().all().iter() {
-            let first = topics
-                .get(0)
-                .and_then(|t| Symbol::try_from_val(env, &t).ok());
-            if &emitter == contract_id && first == Some(topic_sym.clone()) {
-                assert_eq!(topics.len(), 1, "expected {topic} to be the only topic");
-                found.push_back(data);
-            }
-        }
-        assert_eq!(found.len(), 1, "expected exactly one {topic} event");
-        found.get(0).unwrap()
     }
 
     // The indexer decodes event payloads by position, so each test below
@@ -7201,9 +7198,13 @@ mod test {
 
         // Read the event before any further call: `events().all()` only
         // covers the most recent invocation.
-        let payload: (Category, Category) =
-            single_event_data(&env, &client.address, "category_migrated").into_val(&env);
-        assert_eq!(payload, (Category::DeFi, Category::Gaming));
+        let expected = expected_event(
+            &env,
+            &client.address,
+            "category_migrated",
+            (Category::DeFi, Category::Gaming),
+        );
+        assert_eq!(emitted_count(&env, &expected), 1);
         assert_eq!(
             client.get_categories(&target),
             cats(&env, &[Category::Gaming])
@@ -7221,9 +7222,13 @@ mod test {
         advance_ledger(&env, EXPIRY_LEDGERS + 1);
         client.renew(&owner, &target);
 
-        let payload: (Address, Address, u32) =
-            single_event_data(&env, &client.address, "contract_expired").into_val(&env);
-        assert_eq!(payload, (target, owner, previous_expiry));
+        let expected = expected_event(
+            &env,
+            &client.address,
+            "contract_expired",
+            (target, owner, previous_expiry),
+        );
+        assert_eq!(emitted_count(&env, &expected), 1);
     }
 
     #[test]
@@ -7237,9 +7242,13 @@ mod test {
         advance_ledger(&env, 5);
         client.renew(&owner, &target);
 
-        let payload: (Address, Address, u32) =
-            single_event_data(&env, &client.address, "contract_renewed").into_val(&env);
-        assert_eq!(payload, (target, owner, registered_at + 2 * EXPIRY_LEDGERS));
+        let expected = expected_event(
+            &env,
+            &client.address,
+            "contract_renewed",
+            (target, owner, registered_at + 2 * EXPIRY_LEDGERS),
+        );
+        assert_eq!(emitted_count(&env, &expected), 1);
     }
 
     #[test]
@@ -7255,9 +7264,13 @@ mod test {
 
         // The published payload is `(contract_id, owner)`; the URI itself
         // is not part of the event.
-        let payload: (Address, Address) =
-            single_event_data(&env, &client.address, "metadata_uri_updated").into_val(&env);
-        assert_eq!(payload, (target, owner));
+        let expected = expected_event(
+            &env,
+            &client.address,
+            "metadata_uri_updated",
+            (target, owner),
+        );
+        assert_eq!(emitted_count(&env, &expected), 1);
     }
 
     #[test]
@@ -10047,42 +10060,25 @@ mod test {
         client.approve_proposal(&a1, &pid);
 
         // Check proposal_approved event
-        let approved_topic = Symbol::new(&env, "proposal_approved");
-        let mut approved_events = Vec::new(&env);
-        for (_emitter, topics, data) in env.events().all().iter() {
-            let first = topics
-                .get(0)
-                .and_then(|t| Symbol::try_from_val(&env, &t).ok());
-            if first == Some(approved_topic.clone()) {
-                approved_events.push_back(data);
-            }
-        }
-        assert_eq!(approved_events.len(), 1);
-        let (ev_pid, ev_admin, ev_approvals, ev_threshold): (u32, Address, u32, u32) =
-            approved_events.get(0).unwrap().into_val(&env);
-        assert_eq!(ev_pid, pid);
-        assert_eq!(ev_admin, a1);
-        assert_eq!(ev_approvals, 1);
-        assert_eq!(ev_threshold, 2);
+        let expected = expected_event(
+            &env,
+            &client.address,
+            "proposal_approved",
+            (pid, a1.clone(), 1u32, 2u32),
+        );
+        assert_eq!(emitted_count(&env, &expected), 1);
 
         // Now second approval by a2 triggers threshold (ready)
+        let ready_at = env.ledger().sequence();
         client.approve_proposal(&a2, &pid);
 
-        let ready_topic = Symbol::new(&env, "proposal_ready");
-        let mut ready_events = Vec::new(&env);
-        for (_emitter, topics, data) in env.events().all().iter() {
-            let first = topics
-                .get(0)
-                .and_then(|t| Symbol::try_from_val(&env, &t).ok());
-            if first == Some(ready_topic.clone()) {
-                ready_events.push_back(data);
-            }
-        }
-        assert_eq!(ready_events.len(), 1);
-        let (r_pid, ready_at, executable_from): (u32, u32, u32) =
-            ready_events.get(0).unwrap().into_val(&env);
-        assert_eq!(r_pid, pid);
-        assert_eq!(executable_from, ready_at + TIMELOCK_LEDGERS);
+        let expected = expected_event(
+            &env,
+            &client.address,
+            "proposal_ready",
+            (pid, ready_at, ready_at + TIMELOCK_LEDGERS),
+        );
+        assert_eq!(emitted_count(&env, &expected), 1);
     }
 
     #[test]
@@ -10195,10 +10191,18 @@ mod test {
     #[test]
     #[should_panic(expected = "Error(Auth, InvalidAction)")]
     fn constructor_without_bootstrap_admin_signature_panics() {
+        // `register_at` runs the constructor without checking its auth, so the
+        // wasm is deployed through the deployer, which does.
         let env = Env::default();
         let bootstrap_admin = Address::generate(&env);
         let stranger = Address::generate(&env);
-        let contract_id = Address::generate(&env);
+        let deployer = Address::generate(&env);
+        let salt = BytesN::from_array(&env, &[7u8; 32]);
+        let contract_id = env
+            .deployer()
+            .with_address(deployer.clone(), salt.clone())
+            .deployed_address();
+        let wasm_hash = env.deployer().upload_contract_wasm(registry_v1_wasm::WASM);
 
         env.mock_auths(&[MockAuth {
             address: &stranger,
@@ -10209,7 +10213,10 @@ mod test {
                 sub_invokes: &[],
             },
         }]);
-        env.register_at(&contract_id, LuminaRegistry, (&bootstrap_admin,));
+        env.deployer().with_address(deployer, salt).deploy_contract(
+            soroban_sdk::ContractExecutable::Wasm(wasm_hash),
+            (bootstrap_admin,),
+        );
     }
 
     #[test]
@@ -10991,20 +10998,8 @@ mod test {
             .with_mut(|l| l.sequence_number += TIMELOCK_LEDGERS);
         client.execute_proposal(&admin, &pid);
 
-        let topic = Symbol::new(&env, "minimum_stake_set");
-        let mut found = None;
-        for (_emitter, topics, data) in env.events().all().iter() {
-            let first = topics
-                .get(0)
-                .and_then(|t| Symbol::try_from_val(&env, &t).ok());
-            if first == Some(topic.clone()) {
-                found = Some(data);
-            }
-        }
-        let (minimum,): (i128,) = found
-            .expect("minimum_stake_set event emitted")
-            .into_val(&env);
-        assert_eq!(minimum, 500);
+        let expected = expected_event(&env, &client.address, "minimum_stake_set", (500i128,));
+        assert_eq!(emitted_count(&env, &expected), 1);
     }
 
     #[test]
@@ -11016,18 +11011,8 @@ mod test {
             .with_mut(|l| l.sequence_number += TIMELOCK_LEDGERS);
         client.execute_proposal(&admin, &pid);
 
-        let topic = Symbol::new(&env, "paused_set");
-        let mut found = None;
-        for (_emitter, topics, data) in env.events().all().iter() {
-            let first = topics
-                .get(0)
-                .and_then(|t| Symbol::try_from_val(&env, &t).ok());
-            if first == Some(topic.clone()) {
-                found = Some(data);
-            }
-        }
-        let (paused,): (bool,) = found.expect("paused_set event emitted").into_val(&env);
-        assert!(paused);
+        let expected = expected_event(&env, &client.address, "paused_set", (true,));
+        assert_eq!(emitted_count(&env, &expected), 1);
     }
 
     #[test]
@@ -11038,19 +11023,12 @@ mod test {
 
         client.set_superseded_by(&owner, &old, &new_contract);
 
-        let topic = Symbol::new(&env, "superseded_by");
-        let mut found = None;
-        for (_emitter, topics, data) in env.events().all().iter() {
-            let first = topics
-                .get(0)
-                .and_then(|t| Symbol::try_from_val(&env, &t).ok());
-            if first == Some(topic.clone()) {
-                found = Some(data);
-            }
-        }
-        let (ev_old, ev_new): (Address, Address) =
-            found.expect("superseded_by event emitted").into_val(&env);
-        assert_eq!(ev_old, old);
-        assert_eq!(ev_new, new_contract);
+        let expected = expected_event(
+            &env,
+            &client.address,
+            "superseded_by",
+            (old.clone(), new_contract.clone()),
+        );
+        assert_eq!(emitted_count(&env, &expected), 1);
     }
 }

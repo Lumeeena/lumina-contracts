@@ -15,5 +15,6 @@ soroban-sdk = { workspace = true }
 
 [dev-dependencies]
 soroban-sdk = { workspace = true, features = ["testutils"] }
-soroban-spec = "22.0.11"
+soroban-ledger-snapshot = "30.1.0"
+soroban-spec = "30.1.0"
 proptest = "1.4.6"

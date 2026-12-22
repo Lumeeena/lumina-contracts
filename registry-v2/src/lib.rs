@@ -257,7 +257,8 @@ impl LuminaRegistryV2 {
             return Err(RegistryError::Unauthorized);
         }
 
-        env.deployer().update_current_contract_wasm(new_wasm_hash);
+        env.deployer()
+            .update_current_contract(soroban_sdk::ContractExecutable::Wasm(new_wasm_hash));
         Ok(())
     }
 }

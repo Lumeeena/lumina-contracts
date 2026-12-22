@@ -17,7 +17,7 @@
 //! To accept an intended change, rebuild the wasm and regenerate the snapshot:
 //!
 //! ```bash
-//! cargo build --target wasm32v1-none --release && UPDATE_INTERFACE_SNAPSHOT=1 cargo test --test interface
+//! stellar contract build && UPDATE_INTERFACE_SNAPSHOT=1 cargo test --test interface
 //! ```
 //! then commit `registry/interface.snap` alongside the change so the diff is
 //! reviewed with it.
@@ -140,6 +140,38 @@ fn render_interface(entries: &[ScSpecEntry]) -> String {
                     .join(", ");
                 format!("error {} {{ {} }}", e.name.to_utf8_string_lossy(), cases)
             }
+            ScSpecEntry::EventV0(e) => {
+                let topics = e
+                    .prefix_topics
+                    .iter()
+                    .map(|t| t.0.to_utf8_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let params = e
+                    .params
+                    .iter()
+                    .map(|p| {
+                        let location = match p.location {
+                            soroban_sdk::xdr::ScSpecEventParamLocationV0::Data => "data",
+                            soroban_sdk::xdr::ScSpecEventParamLocationV0::TopicList => "topic",
+                        };
+                        format!(
+                            "{}: {} {}",
+                            p.name.to_utf8_string_lossy(),
+                            render_type(&p.type_),
+                            location
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!(
+                    "event {} topics[{}] {:?}({})",
+                    e.name.to_utf8_string_lossy(),
+                    topics,
+                    e.data_format,
+                    params
+                )
+            }
         })
         .collect();
     lines.sort();
@@ -159,7 +191,7 @@ fn exported_interface_matches_snapshot() {
     ]);
     let wasm = std::fs::read(&wasm_path).unwrap_or_else(|e| {
         panic!(
-            "cannot read {} ({e}). Run `cargo build --target wasm32v1-none --release` first.",
+            "cannot read {} ({e}). Run `stellar contract build` first.",
             wasm_path.display()
         )
     });

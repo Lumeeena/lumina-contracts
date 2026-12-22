@@ -1,14 +1,79 @@
 error RegistryError { AlreadyInitialized = 1, Unauthorized = 2, AlreadyRegistered = 3, ContractNotFound = 4, InvalidMetadata = 5, NotOwner = 6, NotInitialized = 7, ProposalNotFound = 8, ThresholdNotMet = 9, TimelockNotElapsed = 10, AlreadyApproved = 11, NotAdmin = 12, InvalidThreshold = 13, AlreadyExecuted = 14, StakingNotConfigured = 15, InvalidAmount = 16, InsufficientStake = 17, StakeLocked = 18, RegistrationActive = 19, NoCategories = 20, StakeNotEmpty = 21, InvalidRateLimit = 22, NotAllowlisted = 23, RegistrationRateLimited = 24, InsufficientFee = 25, InvalidTags = 26, InvalidAttestation = 27, AttestationNotFound = 28, OverlappingAddress = 29, AdminSetTooSmall = 30, AlreadyAdmin = 31, AdminNotFound = 32, ThresholdAlreadySet = 33, AlreadyVerified = 34, StakingAlreadyConfigured = 35, InvalidInput = 36, SlashNotFound = 37, ResponseAlreadyExists = 38, ContractBalanceInsufficient = 39, StakeOverflow = 40, InvalidUri = 41, InvalidBatchSize = 42, NestedBatch = 43, SelfRegistration = 44, Paused = 45, InvalidAdminWeight = 46, ReentrantCall = 47, NoPendingTransfer = 48, InvalidProposalDeposit = 49, ProposalDepositNotForfeitable = 50 }
+event AdminAdded topics[admin_added] Vec(admin: Address data)
+event AdminRemoved topics[admin_removed] Vec(admin: Address data)
+event AdminWeightSet topics[admin_weight_set] Vec(admin: Address data, weight: U32 data)
+event AllContractsPruned topics[all_contracts_pruned] Vec(removed: U32 data)
+event AllowlistModeChanged topics[allowlist_mode_changed] Vec(enabled: Bool data)
+event AttestationAdded topics[attestation_added] Vec(contract_id: Address data, attester: Address data, label: String data)
+event AttestationRevoked topics[attestation_revoked] Vec(attester: Address data, remaining: U32 data)
+event AttestationUpdated topics[attestation_updated] Vec(contract_id: Address data, attester: Address data, recorded: String data)
+event CategoriesUpdated topics[categories_updated] Vec(contract_id: Address data, owner: Address data, categories: Vec<Category> data)
+event CategoryMigrated topics[category_migrated] Vec(from: Category data, to: Category data)
+event CategoryPruned topics[category_pruned] Vec(category: Category data, removed: U32 data)
+event ContractDeactivated topics[contract_deactivated] Vec(contract_id: Address data, caller: Address data)
+event ContractDeactivatedByGovernance topics[contract_deactivated] Vec(contract_id: Address data, caller: Symbol data)
+event ContractDeregistered topics[contract_deregistered] Vec(contract_id: Address data, owner: Address data)
+event ContractExpired topics[contract_expired] Vec(contract_id: Address data, owner: Address data, current_expiry: U32 data)
+event ContractRegistered topics[contract_registered] Vec(contract_id: Address data, owner: Address data, name: String data, categories: Vec<Category> data)
+event ContractRenewed topics[contract_renewed] Vec(contract_id: Address data, owner: Address data, new_expiry: U32 data)
+event MetadataUpdated topics[metadata_updated] Vec(contract_id: Address data, owner: Address data, name: String data)
+event MetadataUriUpdated topics[metadata_uri_updated] Vec(contract_id: Address data, owner: Address data)
+event MinimumStakeSet topics[minimum_stake_set] Vec(minimum: I128 data)
+event OwnerAllowlisted topics[owner_allowlisted] Vec(owner: Address data, allowed: Bool data)
+event OwnershipTransferCanceled topics[ownership_transfer_canceled] Vec(contract_id: Address data, owner: Address data)
+event OwnershipTransferProposed topics[ownership_transfer_proposed] Vec(contract_id: Address data, owner: Address data, new_owner: Address data)
+event OwnershipTransferred topics[ownership_transferred] Vec(contract_id: Address data, previous_owner: Address data, new_owner: Address data)
+event PausedSet topics[paused_set] Vec(paused: Bool data)
+event ProposalAddAdmin topics[proposal_proposed] Vec(proposal_id: U32 data, proposer: Address data, kind: Symbol data, admin: Address data)
+event ProposalAdminTransfer topics[proposal_proposed] Vec(proposal_id: U32 data, proposer: Address data, kind: Symbol data, transfer: (Address, Address) data)
+event ProposalApproved topics[proposal_approved] Vec(proposal_id: U32 data, admin: Address data, weight: U32 data, threshold: U32 data)
+event ProposalBatch topics[proposal_proposed] Vec(proposal_id: U32 data, proposer: Address data, kind: Symbol data, action_count: U32 data)
+event ProposalChangeThreshold topics[proposal_proposed] Vec(proposal_id: U32 data, proposer: Address data, kind: Symbol data, threshold: U32 data)
+event ProposalConfigureMinimumStake topics[proposal_proposed] Vec(proposal_id: U32 data, proposer: Address data, kind: Symbol data, minimum: I128 data)
+event ProposalConfigureRateLimit topics[proposal_proposed] Vec(proposal_id: U32 data, proposer: Address data, kind: Symbol data, rate_limit: (U32, U32) data)
+event ProposalConfigureStaking topics[proposal_proposed] Vec(proposal_id: U32 data, proposer: Address data, kind: Symbol data, token: Address data)
+event ProposalDeactivate topics[proposal_proposed] Vec(proposal_id: U32 data, proposer: Address data, kind: Symbol data, contract_id: Address data)
+event ProposalDepositForfeited topics[proposal_deposit_forfeited] Vec(proposal_id: U32 data, treasury: Address data, amount: I128 data)
+event ProposalDepositRefunded topics[proposal_deposit_refunded] Vec(proposal_id: U32 data, proposer: Address data, amount: I128 data)
+event ProposalDepositSet topics[proposal_deposit_set] Vec(amount: I128 data)
+event ProposalExecuted topics[proposal_executed] Vec(proposal_id: U32 data, current: U32 data, executor: Address data)
+event ProposalMigrateCategory topics[proposal_proposed] Vec(proposal_id: U32 data, proposer: Address data, kind: Symbol data, categories: (Category, Category) data)
+event ProposalReady topics[proposal_ready] Vec(proposal_id: U32 data, ready_at: U32 data, executable_from: U32 data)
+event ProposalRemoveAdmin topics[proposal_proposed] Vec(proposal_id: U32 data, proposer: Address data, kind: Symbol data, admin: Address data)
+event ProposalSetAdminWeight topics[proposal_proposed] Vec(proposal_id: U32 data, proposer: Address data, kind: Symbol data, admin: Address data, weight: U32 data)
+event ProposalSetAllowlist topics[proposal_proposed] Vec(proposal_id: U32 data, proposer: Address data, kind: Symbol data, enabled: Bool data)
+event ProposalSetAllowlisted topics[proposal_proposed] Vec(proposal_id: U32 data, proposer: Address data, kind: Symbol data, allowlisted: (Address, Bool) data)
+event ProposalSetPaused topics[proposal_proposed] Vec(proposal_id: U32 data, proposer: Address data, kind: Symbol data, paused: Bool data)
+event ProposalSetProposalDeposit topics[proposal_proposed] Vec(proposal_id: U32 data, proposer: Address data, kind: Symbol data, amount: I128 data)
+event ProposalSetRegistrationFee topics[proposal_proposed] Vec(proposal_id: U32 data, proposer: Address data, kind: Symbol data, fee: I128 data)
+event ProposalSetVerified topics[proposal_proposed] Vec(proposal_id: U32 data, proposer: Address data, kind: Symbol data, contract_id: Address data)
+event ProposalSlash topics[proposal_proposed] Vec(proposal_id: U32 data, proposer: Address data, kind: Symbol data, slash: (Address, I128, String) data)
+event ProposalUpgrade topics[proposal_proposed] Vec(proposal_id: U32 data, proposer: Address data, kind: Symbol data, wasm_hash: BytesN<32> data)
+event ProposalWithdrawFromTreasury topics[proposal_proposed] Vec(proposal_id: U32 data, proposer: Address data, kind: Symbol data, amount: I128 data)
+event RegistrationFeeSet topics[registration_fee_set] Vec(fee: I128 data)
+event RegistrationRateLimitChanged topics[registration_rate_limit_changed] Vec(limit: U32 data, window: U32 data)
+event RegistryUpgraded topics[registry_upgraded] Vec(new_wasm_hash: BytesN<32> data, version: U32 data)
+event SlashResponseAdded topics[slash_response_added] Vec(contract_id: Address data, slash_index: U32 data, owner: Address data)
+event StakeCrossedMinimum topics[stake_crossed_minimum] Vec(contract_id: Address data, staked: I128 data, minimum: I128 data, direction: Symbol data)
+event StakeDeposited topics[stake_deposited] Vec(contract_id: Address data, staker: Address data, amount: I128 data, staked: I128 data)
+event StakeSlashed topics[stake_slashed] Vec(contract_id: Address data, amount: I128 data, reason: String data, treasury: Address data)
+event StakeWithdrawn topics[stake_withdrawn] Vec(contract_id: Address data, staker: Address data, staked: I128 data)
+event StakingConfigured topics[staking_configured] Vec(prev_token: Option<Address> data, prev_treasury: Option<Address> data, token: Address data, treasury: Address data)
+event SupersededBy topics[superseded_by] Vec(contract_id: Address data, replacement: Address data)
+event TagsUpdated topics[tags_updated] Vec(contract_id: Address data, owner: Address data, count: U32 data)
+event ThresholdChanged topics[threshold_changed] Vec(threshold: U32 data)
+event TreasuryWithdrawn topics[treasury_withdrawn] Vec(amount: I128 data)
+event VerificationSet topics[verification_set] Vec(contract_id: Address data, verified: Bool data)
 fn __constructor(bootstrap_admin: Address)
-fn accept_ownership(new_owner: Address, contract_id: Address) -> Result<(), RegistryError>
-fn approve_proposal(admin: Address, proposal_id: U32) -> Result<(), RegistryError>
-fn attest(attester: Address, contract_id: Address, label: String) -> Result<(), RegistryError>
+fn accept_ownership(new_owner: Address, contract_id: Address) -> Result<Void, RegistryError>
+fn approve_proposal(admin: Address, proposal_id: U32) -> Result<Void, RegistryError>
+fn attest(attester: Address, contract_id: Address, label: String) -> Result<Void, RegistryError>
 fn can_slash(contract_id: Address, amount: I128) -> Bool
-fn cancel_ownership_transfer(owner: Address, contract_id: Address) -> Result<(), RegistryError>
-fn deactivate(caller: Address, contract_id: Address) -> Result<(), RegistryError>
-fn deregister(owner: Address, contract_id: Address) -> Result<(), RegistryError>
-fn execute_proposal(executor: Address, proposal_id: U32) -> Result<(), RegistryError>
-fn forfeit_stale_proposal_deposit(proposal_id: U32) -> Result<(), RegistryError>
+fn cancel_ownership_transfer(owner: Address, contract_id: Address) -> Result<Void, RegistryError>
+fn deactivate(caller: Address, contract_id: Address) -> Result<Void, RegistryError>
+fn deregister(owner: Address, contract_id: Address) -> Result<Void, RegistryError>
+fn execute_proposal(executor: Address, proposal_id: U32) -> Result<Void, RegistryError>
+fn forfeit_stale_proposal_deposit(proposal_id: U32) -> Result<Void, RegistryError>
 fn get_active_category_count(category: Category) -> U32
 fn get_active_contract_count() -> U32
 fn get_active_contract_ids(offset: U32, limit: U32) -> Vec<Address>
@@ -48,7 +113,7 @@ fn get_threshold() -> Result<U32, RegistryError>
 fn get_total_admin_weight() -> U32
 fn get_total_registered() -> U32
 fn get_version() -> U32
-fn initialize(admins: Vec<Address>, threshold: U32) -> Result<(), RegistryError>
+fn initialize(admins: Vec<Address>, threshold: U32) -> Result<Void, RegistryError>
 fn is_registered(contract_id: Address) -> Bool
 fn is_verified(contract_id: Address) -> Bool
 fn propose_add_admin(proposer: Address, new_admin: Address) -> Result<U32, RegistryError>
@@ -59,7 +124,7 @@ fn propose_configure_minimum_stake(proposer: Address, minimum: I128) -> Result<U
 fn propose_configure_staking(proposer: Address, token: Address, treasury: Address) -> Result<U32, RegistryError>
 fn propose_deactivate(proposer: Address, contract_id: Address) -> Result<U32, RegistryError>
 fn propose_migrate_category(proposer: Address, from: Category, to: Category) -> Result<U32, RegistryError>
-fn propose_ownership_transfer(owner: Address, contract_id: Address, new_owner: Address) -> Result<(), RegistryError>
+fn propose_ownership_transfer(owner: Address, contract_id: Address, new_owner: Address) -> Result<Void, RegistryError>
 fn propose_remove_admin(proposer: Address, admin_to_remove: Address) -> Result<U32, RegistryError>
 fn propose_set_admin_weight(proposer: Address, admin: Address, weight: U32) -> Result<U32, RegistryError>
 fn propose_set_allowlist_enabled(proposer: Address, enabled: Bool) -> Result<U32, RegistryError>
@@ -74,17 +139,17 @@ fn propose_upgrade(proposer: Address, new_wasm_hash: BytesN<32>) -> Result<U32, 
 fn propose_withdraw_from_treasury(proposer: Address, amount: I128) -> Result<U32, RegistryError>
 fn prune_all_contracts() -> U32
 fn prune_category(category: Category) -> U32
-fn register_contract(owner: Address, contract_id: Address, name: String, description: String, categories: Vec<Category>) -> Result<(), RegistryError>
-fn register_contracts(owner: Address, entries: Vec<RegistrationEntry>) -> Result<(), RegistryError>
-fn renew(owner: Address, contract_id: Address) -> Result<(), RegistryError>
-fn respond_to_slash(owner: Address, contract_id: Address, slash_index: U32, response: String) -> Result<(), RegistryError>
+fn register_contract(owner: Address, contract_id: Address, name: String, description: String, categories: Vec<Category>) -> Result<Void, RegistryError>
+fn register_contracts(owner: Address, entries: Vec<RegistrationEntry>) -> Result<Void, RegistryError>
+fn renew(owner: Address, contract_id: Address) -> Result<Void, RegistryError>
+fn respond_to_slash(owner: Address, contract_id: Address, slash_index: U32, response: String) -> Result<Void, RegistryError>
 fn revoke_attestation(attester: Address, contract_id: Address) -> Result<U32, RegistryError>
-fn set_categories(owner: Address, contract_id: Address, categories: Vec<Category>) -> Result<(), RegistryError>
-fn set_superseded_by(owner: Address, contract_id: Address, replacement: Address) -> Result<(), RegistryError>
-fn set_tags(owner: Address, contract_id: Address, tags: Vec<String>) -> Result<(), RegistryError>
-fn stake(staker: Address, contract_id: Address, amount: I128) -> Result<(), RegistryError>
-fn update_metadata(owner: Address, contract_id: Address, name: String, description: String) -> Result<(), RegistryError>
-fn update_metadata_uri(owner: Address, contract_id: Address, uri: Option<String>) -> Result<(), RegistryError>
+fn set_categories(owner: Address, contract_id: Address, categories: Vec<Category>) -> Result<Void, RegistryError>
+fn set_superseded_by(owner: Address, contract_id: Address, replacement: Address) -> Result<Void, RegistryError>
+fn set_tags(owner: Address, contract_id: Address, tags: Vec<String>) -> Result<Void, RegistryError>
+fn stake(staker: Address, contract_id: Address, amount: I128) -> Result<Void, RegistryError>
+fn update_metadata(owner: Address, contract_id: Address, name: String, description: String) -> Result<Void, RegistryError>
+fn update_metadata_uri(owner: Address, contract_id: Address, uri: Option<String>) -> Result<Void, RegistryError>
 fn withdraw_stake(staker: Address, contract_id: Address) -> Result<I128, RegistryError>
 struct Attestation { attester: Address, created_at: U32, label: String }
 struct ContractConfig { admin_count: U32, initialized: Bool, paused: Bool, staking_token: Option<Address>, staking_treasury: Option<Address>, threshold: U32, total_weight: U32, version: U32 }
@@ -93,12 +158,9 @@ struct ContractPage { entries: Vec<ContractEntry>, has_more: Bool }
 struct ContractProfile { entry: ContractEntry, metadata_uri: Option<String>, registered_at_ts: U64, reputation: Reputation, superseded_by: Option<Address> }
 struct ContractProfilePage { entries: Vec<ContractProfile>, has_more: Bool }
 struct Proposal { action: ProposalAction, approvals: Vec<Address>, executed: Bool, executor: Option<Address>, id: U32, proposer: Address, ready_at: U32 }
-struct ProposalDepositRecord { amount: I128, paid_at: U32 }
 struct RegistrationEntry { categories: Vec<Category>, contract_id: Address, description: String, name: String }
-struct RegistrationWindow { count: U32, started_at: U32 }
 struct RegistryStats { active_count: U32, staked_count: U32, total_registered: U32, total_staked: I128, verified_count: U32 }
 struct Reputation { slashed_total: I128, stake: I128, verified: Bool, withdraw_locked: Bool, withdraw_locked_until: U32 }
 struct SlashRecord { amount: I128, reason: String, response: Option<String>, slashed_at: U32 }
 union Category { DeFi, Nft, Gaming, Identity, Infrastructure, Payments, Oracle, Dao, Other }
-union DataKey { Admins, Threshold, AdminWeight(Address), ProposalCount, ProposalData(U32), Paused, ProposalDeposit, ProposalDepositPaid(U32), ContractCount, ActiveCount, TotalRegistered, Contract(Address), OwnerContracts(Address), ContractTimestamp(Address), AllContracts, AllContractsLength, AllContractsPage(U32), Expiry(Address), StakeToken, Treasury, PreviousStakeToken, PreviousTreasury, Stake(Address), StakeOf(Address, Address), Verified(Address), Slashes(Address), WithdrawLockedUntil(Address), MinimumStake, CategoryCount(Category), Categories(Address), ByCategory(Category), AllowlistEnabled, Allowlisted(Address), RegistrationRateLimit, RegistrationRateWindow, RegistrationWindow(Address), RegistrationFee, Tags(Address), SupersededBy(Address), Attestations(Address), PendingOwner(Address), TotalStaked, Stakers(Address), VerifiedCount, StakedCount, MetadataUri(Address), MigrationCursor, ReentrancyLock, Admin }
 union ProposalAction { Deactivate(Address), AdminTransfer(Address, Address), Upgrade(BytesN<32>), AddAdmin(Address), RemoveAdmin(Address), ChangeThreshold(U32), ConfigureStaking(Address, Address), SetVerified(Address, Bool), Slash(Address, I128, String), SetAllowlistEnabled(Bool), SetAllowlisted(Address, Bool), ConfigureRegistrationRateLimit(U32, U32), SetRegistrationFee(I128), ConfigureMinimumStake(I128), WithdrawFromTreasury(I128), MigrateCategory(Category, Category), SetPaused(Bool), SetProposalDeposit(I128), SetAdminWeight(Address, U32), Batch(Vec<ProposalAction>) }

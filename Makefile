@@ -1,33 +1,28 @@
 CARGO ?= cargo
+STELLAR ?= stellar
 # The target we ship: the one `stellar contract build` uses and the upgrade
-# tests deploy from.
+# tests deploy from. soroban-sdk 30 refuses to build a contract without the
+# stellar CLI (its build script checks STELLAR_CLI_VERSION), so the shipped
+# wasm is built with `stellar contract build`, never a plain `cargo build`.
 WASM_TARGET ?= wasm32v1-none
-# The target a plain `cargo build` picks. It is built as well so that the
-# host-compatibility test in `registry/tests/wasm_targets.rs` has its artifacts
-# to inspect — on current Rust its output is not loadable, and CI should say so
-# rather than leave it to a deployment (README, "Build & test").
-CANARY_WASM_TARGET ?= wasm32-unknown-unknown
 WASM_PATH ?= target/$(WASM_TARGET)/release/lumina_registry.wasm
 WASM_SIZE_BUDGET_FILE ?= wasm-size-budget.txt
 
 CLI_BIN := target/release/registry-cli
 
-.PHONY: build build-canary wasm-both test fmt clippy check wasm-size cli
+.PHONY: build wasm-both test fmt clippy check wasm-size cli
 
 
 build:
-	$(CARGO) build --workspace --target $(WASM_TARGET) --release
-	$(CARGO) build --manifest-path examples/registry-consumer/Cargo.toml --target-dir target --target $(WASM_TARGET) --release
-	$(CARGO) build --manifest-path examples/registry-registrant/Cargo.toml --target-dir target --target $(WASM_TARGET) --release
+	$(STELLAR) contract build
+	CARGO_TARGET_DIR=target $(STELLAR) contract build --manifest-path examples/registry-consumer/Cargo.toml
+	CARGO_TARGET_DIR=target $(STELLAR) contract build --manifest-path examples/registry-registrant/Cargo.toml
 
-build-canary:
-	$(CARGO) build --workspace --target $(CANARY_WASM_TARGET) --release
-	$(CARGO) build --manifest-path examples/registry-consumer/Cargo.toml --target-dir target --target $(CANARY_WASM_TARGET) --release
-	$(CARGO) build --manifest-path examples/registry-registrant/Cargo.toml --target-dir target --target $(CANARY_WASM_TARGET) --release
-
-# Both wasm targets, so a host-incompatible artifact is caught by the test
-# suite instead of at deploy time.
-wasm-both: build build-canary
+# The `wasm32-unknown-unknown` "canary" build was removed: soroban-sdk 30's
+# build script refuses that target on Rust 1.82 and later, so it cannot be
+# built on the pinned toolchain. Its output was only ever used to show that the
+# host rejects it; see registry/tests/wasm_targets.rs.
+wasm-both: build
 
 test: wasm-both
 	$(CARGO) test --workspace

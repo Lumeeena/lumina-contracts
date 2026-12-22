@@ -1,13 +1,15 @@
 // Copyright (c) Lumina contributors
 // SPDX-License-Identifier: MIT
 
+mod common;
+
 use lumina_registry::{
     LuminaRegistry, LuminaRegistryClient, ProposalAction, RegistryError, MAX_BATCH_ACTIONS,
     TIMELOCK_LEDGERS,
 };
 use soroban_sdk::{
-    testutils::{Address as _, Events, Ledger},
-    token, Address, Env, IntoVal, Symbol, Vec,
+    testutils::{Address as _, Ledger},
+    token, Address, Env, Symbol, Vec,
 };
 
 fn setup() -> (Env, LuminaRegistryClient<'static>, Address) {
@@ -48,16 +50,21 @@ fn batch_rotates_admins_in_order_under_one_proposal() {
         ],
     );
     let pid = client.propose_batch(&admin, &batch);
-    let event: (u32, Address, Symbol, u32) = env.events().all().last().unwrap().2.into_val(&env);
-    assert_eq!(
-        event,
-        (pid, admin.clone(), Symbol::new(&env, "batch"), 4u32)
+    let expected = common::expected_event(
+        &env,
+        &client.address,
+        "proposal_proposed",
+        (pid, admin.clone(), Symbol::new(&env, "batch"), 4u32),
     );
+    assert!(common::emitted(&env, &expected));
     assert_eq!(
         client.get_proposal(&pid).action,
         ProposalAction::Batch(batch)
     );
-    assert_eq!(client.get_admins(), Vec::from_slice(&env, &[admin.clone()]));
+    assert_eq!(
+        client.get_admins(),
+        Vec::from_slice(&env, core::slice::from_ref(&admin))
+    );
     client.approve_proposal(&admin, &pid);
     wait(&env);
     client.execute_proposal(&admin, &pid);
@@ -98,7 +105,10 @@ fn failing_action_rolls_back_earlier_changes_and_execution_marker() {
         client.try_execute_proposal(&admin, &pid),
         Err(Ok(RegistryError::InvalidThreshold))
     );
-    assert_eq!(client.get_admins(), Vec::from_slice(&env, &[admin.clone()]));
+    assert_eq!(
+        client.get_admins(),
+        Vec::from_slice(&env, core::slice::from_ref(&admin))
+    );
     assert_eq!(client.get_threshold(), 1);
     assert_eq!(client.get_registration_fee(), 0);
     assert_eq!(client.get_minimum_stake(), 0);

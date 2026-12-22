@@ -20,7 +20,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use soroban_sdk::testutils::{EnvTestConfig, Ledger};
-use soroban_sdk::xdr::{ContractExecutable, Hash, LedgerEntryData, LedgerKey, ScAddress, ScVal};
+use soroban_sdk::xdr::{
+    ContractExecutable, ContractId, Hash, LedgerEntryData, LedgerKey, ScAddress, ScVal,
+};
 use soroban_sdk::{token, vec, Address, Env, IntoVal, String, TryFromVal, Val};
 
 use lumina_registry::{
@@ -119,7 +121,7 @@ struct Actors {
 const ADMIN: u8 = 2;
 
 fn address(env: &Env, id: u8) -> Address {
-    Address::try_from_val(env, &ScAddress::Contract(Hash([id; 32]))).unwrap()
+    Address::try_from_val(env, &ScAddress::Contract(ContractId(Hash([id; 32])))).unwrap()
 }
 
 impl Actors {
@@ -338,7 +340,13 @@ fn find_registry(env: &Env) -> Address {
 
 /// The version 7 deployment exactly as committed, still running version 7.
 fn load_v7() -> (Env, Actors) {
-    let mut env = Env::from_ledger_snapshot_file(storage_path());
+    // The frozen snapshot was recorded at protocol 22, which the current SDK
+    // host refuses. Only the protocol number is raised, in memory: the stored
+    // entries are what version 7 wrote and are read as they are.
+    let mut snapshot = soroban_ledger_snapshot::LedgerSnapshot::read_file(storage_path())
+        .expect("the v7 storage fixture is readable");
+    snapshot.protocol_version = Env::default().ledger().get().protocol_version;
+    let mut env = Env::from_ledger_snapshot(snapshot);
     configure(&mut env);
     // The stored instance refers to this wasm by hash, so a wasm that does not
     // belong to this storage fails the first call below.
