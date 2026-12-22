@@ -435,7 +435,8 @@ pub enum RegistryError {
     InvalidAmount = 16,
     /// The stake is insufficient for the requested operation.
     InsufficientStake = 17,
-    /// The stake is still inside the post-slash lock window.
+    /// The stake is still inside the post-slash lock or the unbonding window
+    /// that deactivation starts.
     StakeLocked = 18,
     /// The registration is still active — deactivate before withdrawing.
     RegistrationActive = 19,

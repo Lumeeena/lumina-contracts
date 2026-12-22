@@ -139,7 +139,8 @@ pub const TIMELOCK_LEDGERS: u32 = 10;
 /// shorter than [`TIMELOCK_LEDGERS`]: both are 17,280 ledgers (~24 h at six
 /// seconds per ledger), giving a follow-up slash proposal time to clear the
 /// governance timelock before stake unlocks. Do not tune either constant
-/// independently. `follow_up_slash_can_land_before_stake_unlocks` asserts this
+/// independently. [`UNBONDING_LEDGERS`] applies the same reasoning to
+/// deactivation. `follow_up_slash_can_land_before_stake_unlocks` asserts this
 /// relationship with the test constants.
 ///
 /// As with the timelock, tests use a small value so the ledger can be advanced
@@ -150,6 +151,33 @@ pub const SLASH_LOCK_LEDGERS: u32 = 17_280;
 /// Test configuration for slash lock ledgers.
 #[cfg(test)]
 pub const SLASH_LOCK_LEDGERS: u32 = 10;
+
+/// How long a registration's stake stays locked after it is deactivated (#423).
+///
+/// Deactivation is the precondition for [`LuminaRegistry::withdraw_stake`], so
+/// without a delay an owner who sees a slash proposal coming could deactivate
+/// and withdraw in the next ledger, long before the proposal clears
+/// [`TIMELOCK_LEDGERS`]. Deactivating, by the owner or by governance, therefore
+/// starts an unbonding window, and `withdraw_stake` returns `StakeLocked` until
+/// it ends.
+///
+/// The window is twice [`TIMELOCK_LEDGERS`] (34,560 ledgers, ~48 h at six
+/// seconds per ledger). A slash proposed before deactivation gets a full
+/// timelock to collect its approvals and a full timelock to clear, and becomes
+/// executable strictly before the stake unlocks. A window equal to the
+/// timelock would make the slash executable in the very ledger the stake
+/// unlocks, leaving the owner a race to withdraw first.
+///
+/// It shares the lock with [`SLASH_LOCK_LEDGERS`]: both write the ledger
+/// `withdraw_stake` waits for (`get_reputation(..).withdraw_locked_until`),
+/// and each only ever extends it, so a deactivation never shortens a
+/// post-slash lock and a slash never shortens an unbonding window. Keep this
+/// constant derived from [`TIMELOCK_LEDGERS`] so the two cannot drift apart.
+pub const UNBONDING_LEDGERS: u32 = 2 * TIMELOCK_LEDGERS;
+
+// A slash ready at deactivation must become executable strictly before the
+// stake unlocks, so the window can never be tuned down to the timelock.
+const _: () = assert!(UNBONDING_LEDGERS > TIMELOCK_LEDGERS);
 
 /// How many ledgers a registration stays current after `register_contract` or
 /// `renew`. Roughly one year at ~6 s per ledger.
@@ -194,7 +222,7 @@ pub const EXPIRY_LEDGERS: u32 = 20;
 /// | 15 | `StakingNotConfigured` | No stake token / treasury has been set, so staking is not open. | Have governance pass `propose_configure_staking` and execute it before staking. |
 /// | 16 | `InvalidAmount` | A stake, slash, or fee amount was zero or negative. | Pass a strictly positive amount for `stake` / `propose_slash`, and a non-negative fee for `propose_set_registration_fee`. |
 /// | 17 | `InsufficientStake` | The registration's staked balance is smaller than the requested amount. | Stake more first with `stake`, or reduce the requested amount to at most `get_stake`. |
-/// | 18 | `StakeLocked` | The stake is still inside the post-slash lock window. | Wait until `get_reputation(...).withdraw_locked_until` and retry `withdraw_stake`. |
+/// | 18 | `StakeLocked` | The stake is still inside the post-slash lock or the unbonding window that deactivation starts. | Wait until `get_reputation(...).withdraw_locked_until` and retry `withdraw_stake`. |
 /// | 19 | `RegistrationActive` | The registration is still active, so it cannot be withdrawn or deregistered. | Call `deactivate` first, then retry `withdraw_stake` or `deregister`. |
 /// | 20 | `NoCategories` | A registration or category query declared no categories. | Pass at least one `Category` (use `Category::Other` if none of the vocabulary fits). |
 /// | 21 | `StakeNotEmpty` | The registration still holds stake, so it cannot be deregistered. | Call `withdraw_stake` until `get_stake` returns zero, then retry `deregister`. |
@@ -266,7 +294,8 @@ pub enum RegistryError {
     InvalidAmount = 16,
     /// The registration's staked balance is smaller than the requested amount.
     InsufficientStake = 17,
-    /// The stake is still inside the post-slash lock window.
+    /// The stake is still inside the post-slash lock or the unbonding window
+    /// that deactivation starts.
     StakeLocked = 18,
     /// The registration is still active — deactivate before withdrawing.
     RegistrationActive = 19,
@@ -832,7 +861,7 @@ pub const ALLOWLISTED_TTL_EXTEND_TO: u32 = LONG_LIVED_TTL_EXTEND_TO;
 /// | `StakeOf(Address, Address)` | persistent | `i128`, one staker's stake | max on writes and reads; zeroed by `withdraw_stake` |
 /// | `Verified(Address)` | persistent | `bool`, governance verification | 30d/180d on writes and reads; removed by `deregister` |
 /// | `Slashes(Address)` | persistent | `Vec<SlashRecord>` | 30d/180d on `respond_to_slash`, not on slash; kept after `deregister` |
-/// | `WithdrawLockedUntil(Address)` | persistent | `u32`, post-slash lock ledger | max on writes and reads; removed by `deregister` |
+/// | `WithdrawLockedUntil(Address)` | persistent | `u32`, post-slash or unbonding lock ledger | max on writes and reads; removed by `deregister` |
 /// | `MinimumStake` | instance | `i128`, zero disables | instance |
 /// | `CategoryCount(Category)` | instance | `u32`, active registrations in a category | instance |
 /// | `Categories(Address)` | persistent | `Vec<Category>` | 30d/180d on writes and reads; removed by `deregister` |
@@ -938,7 +967,9 @@ pub enum DataKey {
     /// capped at [`MAX_SLASH_HISTORY`]. Older records are pruned; the
     /// lifetime total lives in `Reputation::slashed_total`.
     Slashes(Address),
-    /// u32 — ledger before which `withdraw_stake` is refused.
+    /// u32 — ledger before which `withdraw_stake` is refused. Raised by a
+    /// slash (`SLASH_LOCK_LEDGERS`) and by deactivation (`UNBONDING_LEDGERS`),
+    /// never lowered.
     WithdrawLockedUntil(Address),
     /// i128 — minimum stake threshold; zero disables it.
     MinimumStake,
@@ -2105,6 +2136,10 @@ impl LuminaRegistry {
     /// out of discovery immediately rather than wait for an unpause. It only
     /// clears the `active` flag and adjusts the active-count counter
     /// downward, so it cannot be used to add registry surface mid-incident.
+    ///
+    /// Deactivating an active registration starts its unbonding window: its
+    /// stake cannot be withdrawn for [`UNBONDING_LEDGERS`], so a slash already
+    /// on its way through governance can still land (#423).
     pub fn deactivate(
         env: Env,
         caller: Address,
@@ -2135,6 +2170,7 @@ impl LuminaRegistry {
         if was_active {
             let categories = Self::categories_of(&env, &contract_id);
             Self::decrement_active_counts(&env, &categories);
+            Self::start_unbonding(&env, &contract_id);
         }
 
         env.events().publish(
@@ -3051,6 +3087,11 @@ impl LuminaRegistry {
     }
 
     /// Reclaim the full remaining stake for a registration.
+    ///
+    /// Only after the registration is deactivated (`RegistrationActive`
+    /// otherwise) and its stake has unlocked (`StakeLocked` otherwise). The
+    /// lock covers [`UNBONDING_LEDGERS`] from deactivation and
+    /// [`SLASH_LOCK_LEDGERS`] from the latest slash, whichever ends later.
     ///
     /// Guarded by [`ReentrancyGuard`] because returning collateral calls out to
     /// the configured stake token contract. Complements, does not replace, CEI
@@ -4681,10 +4722,14 @@ impl LuminaRegistry {
                     .persistent()
                     .get(&DataKey::Contract(contract_id.clone()))
                     .ok_or(RegistryError::ContractNotFound)?;
+                let was_active = entry.active;
                 entry.active = false;
                 env.storage()
                     .persistent()
                     .set(&DataKey::Contract(contract_id.clone()), &entry);
+                if was_active {
+                    Self::start_unbonding(env, contract_id);
+                }
                 env.events().publish(
                     (Symbol::new(env, "contract_deactivated"),),
                     (contract_id.clone(), Symbol::new(env, "governance")),
@@ -4953,7 +4998,13 @@ impl LuminaRegistry {
 
                 // Freeze what is left, so the owner cannot empty the stake
                 // before a second slash can clear the timelock.
-                Self::set_withdraw_locked_until(env, contract_id, slashed_at + SLASH_LOCK_LEDGERS);
+                // Raise rather than overwrite: an unbonding window already
+                // running past this point must not be cut short (#423).
+                Self::raise_withdraw_lock(
+                    env,
+                    contract_id,
+                    slashed_at.saturating_add(SLASH_LOCK_LEDGERS),
+                );
 
                 env.events().publish(
                     (Symbol::new(env, "stake_slashed"),),
@@ -5220,6 +5271,20 @@ impl LuminaRegistry {
         let key = DataKey::WithdrawLockedUntil(contract_id.clone());
         env.storage().persistent().set(&key, &until);
         Self::extend_persistent_ttl(env, &key);
+    }
+
+    /// Move the withdrawal lock out to `until`, never in. The post-slash lock
+    /// and the unbonding window share one ledger, so whichever ends later wins.
+    fn raise_withdraw_lock(env: &Env, contract_id: &Address, until: u32) {
+        if until > Self::withdraw_locked_until(env, contract_id) {
+            Self::set_withdraw_locked_until(env, contract_id, until);
+        }
+    }
+
+    /// Lock the stake for [`UNBONDING_LEDGERS`] from now (#423).
+    fn start_unbonding(env: &Env, contract_id: &Address) {
+        let until = env.ledger().sequence().saturating_add(UNBONDING_LEDGERS);
+        Self::raise_withdraw_lock(env, contract_id, until);
     }
 
     fn contract_timestamp(env: &Env, contract_id: &Address) -> u64 {
@@ -8011,6 +8076,7 @@ mod test {
         let (owner, target) = register_and_stake(&env, &client, &token_id, 750);
 
         client.deactivate(&owner, &target);
+        advance_ledger(&env, UNBONDING_LEDGERS);
         assert_eq!(
             withdraw_and_assert_solvency(&env, &client, &token_id, &owner, &target),
             750
@@ -8042,6 +8108,7 @@ mod test {
         let (owner, target) = register_and_stake(&env, &client, &token_id, 500);
         let stranger = Address::generate(&env);
         client.deactivate(&owner, &target);
+        advance_ledger(&env, UNBONDING_LEDGERS);
 
         assert_eq!(
             client.try_withdraw_stake(&stranger, &target),
@@ -8056,6 +8123,7 @@ mod test {
         let (env, client, _admin, token_id, _treasury) = setup_staking();
         let (owner, target) = register_sample(&env, &client);
         client.deactivate(&owner, &target);
+        advance_ledger(&env, UNBONDING_LEDGERS);
 
         assert_eq!(
             client.try_withdraw_stake(&owner, &target),
@@ -8069,10 +8137,12 @@ mod test {
         let (env, client, admin, token_id, _treasury) = setup_staking();
         let (owner, target) = register_and_stake(&env, &client, &token_id, 1_000);
 
+        // Deactivate and unbond first, so the slash lock is the only lock left.
+        client.deactivate(&owner, &target);
+        advance_ledger(&env, UNBONDING_LEDGERS);
+
         let reason = String::from_str(&env, "under investigation");
         slash_and_assert_solvency(&env, &client, &token_id, &admin, &target, 200, &reason);
-
-        client.deactivate(&owner, &target);
 
         // Deactivated and owned by the caller, but the slash lock is what
         // stops the owner emptying the remainder before a second slash can
@@ -8090,9 +8160,12 @@ mod test {
         let (env, client, admin, token_id, _treasury) = setup_staking();
         let (owner, target) = register_and_stake(&env, &client, &token_id, 1_000);
 
+        // Deactivate and unbond first, so the slash lock is the only lock left.
+        client.deactivate(&owner, &target);
+        advance_ledger(&env, UNBONDING_LEDGERS);
+
         let reason = String::from_str(&env, "under investigation");
         slash_and_assert_solvency(&env, &client, &token_id, &admin, &target, 200, &reason);
-        client.deactivate(&owner, &target);
 
         advance_ledger(&env, SLASH_LOCK_LEDGERS);
 
@@ -8104,6 +8177,141 @@ mod test {
         assert_eq!(balance(&env, &token_id, &owner), 800);
         assert_eq!(client.get_stake(&target), 0);
         assert_solvency(&env, &client, &token_id);
+    }
+
+    // ── Unbonding window (#423) ─────────────────────────────────────────────
+
+    #[test]
+    fn withdraw_is_locked_until_the_unbonding_window_ends() {
+        let (env, client, _admin, token_id, _treasury) = setup_staking();
+        let (owner, target) = register_and_stake(&env, &client, &token_id, 500);
+
+        let deactivated_at = env.ledger().sequence();
+        client.deactivate(&owner, &target);
+
+        let reputation = client.get_reputation(&target);
+        assert_eq!(
+            reputation.withdraw_locked_until,
+            deactivated_at + UNBONDING_LEDGERS
+        );
+        assert!(reputation.withdraw_locked);
+        assert_eq!(
+            client.try_withdraw_stake(&owner, &target),
+            Err(Ok(RegistryError::StakeLocked)),
+        );
+
+        // One ledger short of the window is still locked...
+        advance_ledger(&env, UNBONDING_LEDGERS - 1);
+        assert_eq!(
+            client.try_withdraw_stake(&owner, &target),
+            Err(Ok(RegistryError::StakeLocked)),
+        );
+
+        // ...and the window's last ledger releases it.
+        advance_ledger(&env, 1);
+        assert_eq!(
+            withdraw_and_assert_solvency(&env, &client, &token_id, &owner, &target),
+            500
+        );
+        assert_eq!(balance(&env, &token_id, &owner), 500);
+    }
+
+    #[test]
+    fn slash_proposed_before_deactivation_still_lands() {
+        let (env, client, admin, token_id, treasury) = setup_staking();
+        let (owner, target) = register_and_stake(&env, &client, &token_id, 1_000);
+
+        // The slash is proposed and approved, then the owner deactivates in
+        // the same ledger to try to pull the stake out from under it.
+        let reason = String::from_str(&env, "caught before leaving");
+        let pid = client.propose_slash(&admin, &target, &300, &reason);
+        client.approve_proposal(&admin, &pid);
+        client.deactivate(&owner, &target);
+
+        // Locked for the whole timelock, including the first ledger the slash
+        // can execute in.
+        advance_ledger(&env, TIMELOCK_LEDGERS);
+        assert_eq!(
+            client.try_withdraw_stake(&owner, &target),
+            Err(Ok(RegistryError::StakeLocked)),
+        );
+
+        client.execute_proposal(&admin, &pid);
+        assert_eq!(client.get_stake(&target), 700);
+        assert_eq!(balance(&env, &token_id, &treasury), 300);
+        assert_solvency(&env, &client, &token_id);
+
+        // Only what survived the slash comes back once every lock has passed.
+        advance_ledger(&env, UNBONDING_LEDGERS.max(SLASH_LOCK_LEDGERS));
+        assert_eq!(
+            withdraw_and_assert_solvency(&env, &client, &token_id, &owner, &target),
+            700
+        );
+    }
+
+    #[test]
+    fn governance_deactivation_starts_the_unbonding_window() {
+        let (env, client, admin, token_id, _treasury) = setup_staking();
+        let (owner, target) = register_and_stake(&env, &client, &token_id, 500);
+
+        let pid = client.propose_deactivate(&admin, &target);
+        pass_proposal(&env, &client, &admin, pid);
+        let deactivated_at = env.ledger().sequence();
+
+        assert_eq!(
+            client.get_reputation(&target).withdraw_locked_until,
+            deactivated_at + UNBONDING_LEDGERS
+        );
+        assert_eq!(
+            client.try_withdraw_stake(&owner, &target),
+            Err(Ok(RegistryError::StakeLocked)),
+        );
+
+        advance_ledger(&env, UNBONDING_LEDGERS);
+        assert_eq!(
+            withdraw_and_assert_solvency(&env, &client, &token_id, &owner, &target),
+            500
+        );
+    }
+
+    #[test]
+    fn a_slash_does_not_shorten_the_unbonding_window() {
+        let (env, client, admin, token_id, _treasury) = setup_staking();
+        let (owner, target) = register_and_stake(&env, &client, &token_id, 1_000);
+
+        let reason = String::from_str(&env, "lands mid-unbonding");
+        let pid = client.propose_slash(&admin, &target, &100, &reason);
+        client.approve_proposal(&admin, &pid);
+
+        advance_ledger(&env, TIMELOCK_LEDGERS / 2);
+        let deactivated_at = env.ledger().sequence();
+        client.deactivate(&owner, &target);
+        let unbonded_at = deactivated_at + UNBONDING_LEDGERS;
+
+        // The slash lock it sets ends before the unbonding window does.
+        advance_ledger(&env, TIMELOCK_LEDGERS / 2);
+        client.execute_proposal(&admin, &pid);
+        assert!(env.ledger().sequence() + SLASH_LOCK_LEDGERS < unbonded_at);
+        assert_eq!(
+            client.get_reputation(&target).withdraw_locked_until,
+            unbonded_at
+        );
+    }
+
+    #[test]
+    fn deactivating_again_does_not_extend_the_window() {
+        let (env, client, _admin, token_id, _treasury) = setup_staking();
+        let (owner, target) = register_and_stake(&env, &client, &token_id, 500);
+
+        let deactivated_at = env.ledger().sequence();
+        client.deactivate(&owner, &target);
+        advance_ledger(&env, UNBONDING_LEDGERS / 2);
+        client.deactivate(&owner, &target);
+
+        assert_eq!(
+            client.get_reputation(&target).withdraw_locked_until,
+            deactivated_at + UNBONDING_LEDGERS
+        );
     }
 
     // ── Reputation views ────────────────────────────────────────────────────
@@ -8232,9 +8440,9 @@ mod test {
             Err(Ok(RegistryError::StakeLocked)),
         );
 
-        // Once the lock expires the remainder — and only the remainder —
-        // comes back.
-        advance_ledger(&env, SLASH_LOCK_LEDGERS);
+        // Once both the slash lock and the unbonding window expire the
+        // remainder — and only the remainder — comes back.
+        advance_ledger(&env, SLASH_LOCK_LEDGERS.max(UNBONDING_LEDGERS));
         assert_eq!(
             withdraw_and_assert_solvency(&env, &client, &token_id, &owner, &target),
             750
@@ -8404,6 +8612,8 @@ mod test {
         token.mint(&owner, &750);
         client.stake(&owner, &target, &750);
         client.deactivate(&owner, &target);
+        // Past the unbonding window, so the refusal below is the token's.
+        advance_ledger(&env, UNBONDING_LEDGERS);
 
         token.set_failing(&true);
         assert!(client.try_withdraw_stake(&owner, &target).is_err());
@@ -8454,11 +8664,13 @@ mod test {
         assert_eq!(token.balance(&treasury), 400);
         assert_accounting_matches_token(&client, &token, &[&target]);
 
-        // The retried slash applied its lock as normal.
-        client.deactivate(&owner, &target);
+        // The retried slash applied its lock as normal. Read it directly:
+        // deactivating to try a withdrawal would start the unbonding window too.
+        let reputation = client.get_reputation(&target);
+        assert!(reputation.withdraw_locked);
         assert_eq!(
-            client.try_withdraw_stake(&owner, &target),
-            Err(Ok(RegistryError::StakeLocked)),
+            reputation.withdraw_locked_until,
+            env.ledger().sequence() + SLASH_LOCK_LEDGERS
         );
     }
 
@@ -8477,6 +8689,8 @@ mod test {
         client.approve_proposal(&admin, &pid);
         advance_ledger(&env, TIMELOCK_LEDGERS);
         client.deactivate(&owner_b, &b);
+        // Past the unbonding window, so `b`'s withdrawal fails on the token.
+        advance_ledger(&env, UNBONDING_LEDGERS);
 
         token.set_failing(&true);
         assert!(client.try_execute_proposal(&admin, &pid).is_err());
@@ -9028,6 +9242,7 @@ mod test {
             Err(Ok(RegistryError::RegistrationActive)),
         );
         client.deactivate(&new_owner, &target);
+        advance_ledger(&env, UNBONDING_LEDGERS);
         assert_eq!(
             client.try_withdraw_stake(&new_owner, &target),
             Err(Ok(RegistryError::InsufficientStake)),
@@ -9535,7 +9750,7 @@ mod test {
         slash_and_assert_solvency(&env, &client, &token_id, &admin, &target, 100, &reason);
         client.deactivate(&owner, &target);
 
-        advance_ledger(&env, SLASH_LOCK_LEDGERS);
+        advance_ledger(&env, SLASH_LOCK_LEDGERS.max(UNBONDING_LEDGERS));
         withdraw_and_assert_solvency(&env, &client, &token_id, &owner, &target);
         client.deregister(&owner, &target);
 
@@ -9719,7 +9934,7 @@ mod test {
         client.respond_to_slash(&owner, &target, &0, &response);
 
         client.deactivate(&owner, &target);
-        advance_ledger(&env, SLASH_LOCK_LEDGERS);
+        advance_ledger(&env, SLASH_LOCK_LEDGERS.max(UNBONDING_LEDGERS));
         withdraw_and_assert_solvency(&env, &client, &token_id, &owner, &target);
         client.deregister(&owner, &target);
 
