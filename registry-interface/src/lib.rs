@@ -286,6 +286,9 @@ pub trait RegistryInterface {
     /// after deregistration so penalties stay auditable.
     fn get_slashes(env: Env, contract_id: Address) -> Vec<SlashRecord>;
 
+    /// Whether a slash of `amount` can be applied to `contract_id`.
+    fn can_slash(env: Env, contract_id: Address, amount: i128) -> bool;
+
     /// Every third-party attestation recorded against a registration, oldest
     /// first. Attestations are claims, not the governance `is_verified`
     /// signal: they are published so a reader can weigh them, and an empty

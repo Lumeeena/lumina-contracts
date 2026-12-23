@@ -14,7 +14,7 @@
 //! Issue #71: Assert every documented event is actually emitted.
 
 use soroban_sdk::testutils::{Address as _, Events, Ledger};
-use soroban_sdk::{token, Address, Env, Symbol, TryFromVal, Vec};
+use soroban_sdk::{token, Address, Env, String, Symbol, TryFromVal, Vec};
 
 use lumina_registry::{Category, LuminaRegistry, LuminaRegistryClient};
 
@@ -339,6 +339,40 @@ fn attestation_added_event_payload() {
     assert!(
         found,
         "expected attestation_added topic and payload (contract, attester, label)"
+    );
+}
+
+// ─── attestation_updated ────────────────────────────────────────────────────
+
+#[test]
+fn attestation_updated_event_payload_is_complete_and_ordered() {
+    let (env, client, _admin) = setup();
+    let (_owner, target) = register_sample(&env, &client);
+    let attester = Address::generate(&env);
+    let new_label = String::from_str(&env, "security-reviewed");
+
+    client.attest(&attester, &target, &String::from_str(&env, "audited"));
+    client.attest(&attester, &target, &new_label);
+
+    let expected_topic = Symbol::new(&env, "attestation_updated");
+    let found = env.events().all().iter().any(|(emitter, topics, data)| {
+        emitter == client.address
+            && topics.len() == 1
+            && topics
+                .get(0)
+                .and_then(|topic| Symbol::try_from_val(&env, &topic).ok())
+                == Some(expected_topic.clone())
+            && <(Address, Address, String)>::try_from_val(&env, &data)
+                .map(|(event_contract, event_attester, event_label)| {
+                    event_contract == target
+                        && event_attester == attester
+                        && event_label == new_label
+                })
+                .unwrap_or(false)
+    });
+    assert!(
+        found,
+        "expected attestation_updated payload (contract, attester, new label)"
     );
 }
 
