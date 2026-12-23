@@ -42,13 +42,13 @@ Events are the integration surface for downstream consumers, serving as the inte
 | `admin_removed` | `(admin_to_remove: Address,)` | When a governance admin is removed via executed proposal. | | `admin_removed_event_payload` |
 | `admin_weight_set` | `(admin: Address, weight: u32)` | When an admin's voting weight is set via executed proposal. | | `admin_weight_set_event_payload` |
 | `threshold_changed` | `(new_threshold: u32,)` | When the multisig approval threshold is changed. | | `propose_change_threshold_changes_the_threshold` |
-| `staking_configured` | `(token_id: Address, treasury: Address, decimals: u32)` | When governance configures the staking token and treasury. | | `configure_staking_records_token_and_treasury` |
+| `staking_configured` | `(prev_token: Option<Address>, prev_treasury: Option<Address>, token_id: Address, treasury: Address)` | When governance configures the staking token and treasury. The leading `prev_*` slots are `None` on the first configuration and carry the superseded pair on a reconfiguration. | Indexer, History | `staking_configured_event_payload` |
 | `allowlist_mode_changed` | `(enabled: bool,)` | When governance enables or disables the owner allowlist. | | `allowlist_mode_can_be_toggled` |
 | `owner_allowlisted` | `(owner: Address, allowed: bool)` | When governance adds or removes an owner from the allowlist. | | `owner_can_be_added_to_allowlist` |
 | `registration_rate_limit_changed` | `(limit: u32, window: u32)` | When governance updates the rate limit parameters. | | `registration_rate_limit_can_be_changed` |
 | `registration_fee_set` | `(fee: i128,)` | When governance sets a flat fee for new registrations. | | `registration_fee_can_be_set` |
 | `treasury_withdrawn` | `(amount: i128,)` | When governance executes a treasury withdrawal proposal. | History | `treasury_withdrawn_emits_expected_payload` |
-| `attestation_updated` | `(contract_id: Address, attester: Address, label: String)` | When an address that already attested a registration attests it again; its label is replaced. A first attestation emits `attestation_added`. | History |  |
+| `attestation_updated` | `(contract_id: Address, attester: Address, label: String)` | When an address that already attested a registration attests it again; its label is replaced. A first attestation emits `attestation_added`. | History | `attestation_updated_event_payload_is_complete_and_ordered` |
 | `attestation_revoked` | `(attester: Address, remaining: u32)` | When `revoke_attestation` withdraws an attester's attestation. The first slot is the attester, not the registration; `remaining` is how many attestations are left. |  |  |
 | `superseded_by` | `(contract_id: Address, replacement: Address)` | When the owner points a registration at its replacement with `set_superseded_by`. | Indexer, History | `superseded_by_event_emits_expected_payload` |
 | `metadata_uri_updated` | `(contract_id: Address, owner: Address)` | When `update_metadata_uri` sets or clears the off-chain metadata URI. The URI is not in the payload; read it with `get_contract_profile`. | Indexer, History | `metadata_uri_updated_event_payload_is_contract_then_owner` |

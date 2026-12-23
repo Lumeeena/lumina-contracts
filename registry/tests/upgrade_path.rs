@@ -153,7 +153,7 @@ fn upgrade_to_v2_preserves_admin_key() {
 
     // Verify the v2 code is active by checking the version.
     let version = client.get_version();
-    assert_eq!(version, 9); // v2 CONTRACT_VERSION
+    assert_eq!(version, 10); // v2 CONTRACT_VERSION
 }
 
 /// After upgrading to v2, owner queries work on the upgraded code.
