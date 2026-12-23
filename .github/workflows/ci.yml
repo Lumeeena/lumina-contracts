@@ -77,6 +77,28 @@ jobs:
             echo "New source files must carry '// SPDX-License-Identifier: MIT' in the first 5 lines."
             exit 1
           fi
+  shellcheck:
+    name: Shellcheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # The deployment scripts drive real-money operations, so unquoted
+      # variables or failures masked by `local var=$(cmd)` must fail the
+      # build here rather than surface during a deploy.
+      - name: Install shellcheck
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y shellcheck
+      # Lints every committed shell script, not a hardcoded list, so a new
+      # script is covered without touching this job.
+      - name: Lint shell scripts
+        run: |
+          status=0
+          while IFS= read -r f; do
+            shellcheck "$f" || status=1
+          done < <(git ls-files '*.sh')
+          exit "$status"
+
   contracts:
     name: Build Contracts
     runs-on: ubuntu-latest
