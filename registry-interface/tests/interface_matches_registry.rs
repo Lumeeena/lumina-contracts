@@ -189,7 +189,7 @@ fn load_spec() -> Spec {
 /// table is the third written-down artifact, and
 /// `the_published_trait_declares_exactly_this_surface` checks the two against
 /// each other.
-const READ_ONLY_SURFACE: [(&str, &str, &str); 36] = [
+const READ_ONLY_SURFACE: [(&str, &str, &str); 43] = [
     ("get_version", "", "U32"),
     ("get_admin", "", "Result<Address, RegistryError>"),
     ("get_admins", "", "Result<Vec<Address>, RegistryError>"),
@@ -308,6 +308,7 @@ const READ_ONLY_SURFACE: [(&str, &str, &str); 36] = [
         "Vec<ContractEntry>",
     ),
     ("get_proposal_deposit", "", "I128"),
+    ("can_slash", "contract_id: Address, amount: I128", "Bool"),
 ];
 
 /// The signature a spec entry must have, spelled the way `load_spec` spells it.

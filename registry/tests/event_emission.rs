@@ -342,6 +342,40 @@ fn attestation_added_event_payload() {
     );
 }
 
+// ─── attestation_updated ────────────────────────────────────────────────────
+
+#[test]
+fn attestation_updated_event_payload_is_complete_and_ordered() {
+    let (env, client, _admin) = setup();
+    let (_owner, target) = register_sample(&env, &client);
+    let attester = Address::generate(&env);
+    let new_label = String::from_str(&env, "security-reviewed");
+
+    client.attest(&attester, &target, &String::from_str(&env, "audited"));
+    client.attest(&attester, &target, &new_label);
+
+    let expected_topic = Symbol::new(&env, "attestation_updated");
+    let found = env.events().all().iter().any(|(emitter, topics, data)| {
+        emitter == client.address
+            && topics.len() == 1
+            && topics
+                .get(0)
+                .and_then(|topic| Symbol::try_from_val(&env, &topic).ok())
+                == Some(expected_topic.clone())
+            && <(Address, Address, String)>::try_from_val(&env, &data)
+                .map(|(event_contract, event_attester, event_label)| {
+                    event_contract == target
+                        && event_attester == attester
+                        && event_label == new_label
+                })
+                .unwrap_or(false)
+    });
+    assert!(
+        found,
+        "expected attestation_updated payload (contract, attester, new label)"
+    );
+}
+
 // ─── admin_removed ──────────────────────────────────────────────────────────
 
 #[test]
@@ -499,10 +533,77 @@ fn registration_fee_set_event_is_emitted() {
 }
 
 // ─── staking_configured ─────────────────────────────────────────────────────
+// Consumer: Indexer, History
 
-// Note: staking_configured requires a real token contract for the `decimals()`
-// call during proposal execution. The event is tested indirectly through the
-// staking tests in the main test suite.
+/// Decode the payload of every `staking_configured` event the contract
+/// emitted, as `(prev_token, prev_treasury, token_id, treasury)` tuples.
+///
+/// The indexer decodes payloads positionally, so the test compares whole
+/// tuples rather than scanning for individual fields: a dropped field breaks
+/// the tuple decode, and a reordered field breaks the equality.
+fn staking_configured_payloads(
+    env: &Env,
+    client: &LuminaRegistryClient,
+) -> std::vec::Vec<(Option<Address>, Option<Address>, Address, Address)> {
+    let sym = Symbol::new(env, "staking_configured");
+    env.events()
+        .all()
+        .iter()
+        .filter(|(emitter, topics, _)| {
+            emitter == &client.address
+                && topics.len() == 1
+                && topics
+                    .get(0)
+                    .and_then(|topic| Symbol::try_from_val(env, &topic).ok())
+                    == Some(sym.clone())
+        })
+        .filter_map(|(_, _, data)| {
+            <(Option<Address>, Option<Address>, Address, Address)>::try_from_val(env, &data).ok()
+        })
+        .collect()
+}
+
+#[test]
+fn staking_configured_event_payload() {
+    let (env, client, admin) = setup();
+
+    // First configuration: no token or treasury was configured before, so the
+    // event's leading payload slots must carry `None`.
+    let issuer_a = Address::generate(&env);
+    let token_a = env.register_stellar_asset_contract_v2(issuer_a).address();
+    let treasury_a = Address::generate(&env);
+    let first = client.propose_configure_staking(&admin, &token_a, &treasury_a);
+    client.approve_proposal(&admin, &first);
+    advance_ledger(&env, lumina_registry::TIMELOCK_LEDGERS);
+    client.execute_proposal(&admin, &first);
+
+    assert_event_emitted(&env, &client.address, "staking_configured");
+    // The mock host only reports the events of the most recent committed
+    // invocation, so each payload is asserted right after the call that
+    // publishes it rather than accumulated across the whole test.
+    assert_eq!(
+        staking_configured_payloads(&env, &client),
+        std::vec![(None, None, token_a.clone(), treasury_a.clone())],
+        "expected first staking_configured payload (None, None, token_id, treasury)"
+    );
+
+    // Reconfiguration with a different pair: the event's leading slots must
+    // carry the superseded token and treasury, not `None` again.
+    let issuer_b = Address::generate(&env);
+    let token_b = env.register_stellar_asset_contract_v2(issuer_b).address();
+    let treasury_b = Address::generate(&env);
+    let second = client.propose_configure_staking(&admin, &token_b, &treasury_b);
+    client.approve_proposal(&admin, &second);
+    advance_ledger(&env, lumina_registry::TIMELOCK_LEDGERS);
+    client.execute_proposal(&admin, &second);
+
+    assert_event_emitted(&env, &client.address, "staking_configured");
+    assert_eq!(
+        staking_configured_payloads(&env, &client),
+        std::vec![(Some(token_a), Some(treasury_a), token_b, treasury_b)],
+        "expected reconfiguration payload (prev_token, prev_treasury, token_id, treasury)"
+    );
+}
 
 // ─── slash_response_added ───────────────────────────────────────────────────
 // Consumer: Indexer
